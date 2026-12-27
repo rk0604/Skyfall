@@ -65,10 +65,11 @@ export function segmentHitsTerrain(
   terrain: Terrain,
   p0: Vec3,
   p1: Vec3,
-  clearance = 0.25,
+  clearance = 0.4,
 ): TerrainHitResult {
   const len = distVec3(p0, p1);
-  const steps = Math.max(2, Math.ceil(len * 2.5));
+  const stepSize = Math.max(0.4, terrain.cellSize * 0.45);
+  const steps = Math.max(2, Math.ceil(len / stepSize));
 
   for (let i = 1; i <= steps; i++) {
     const t = i / steps;
@@ -78,7 +79,7 @@ export function segmentHitsTerrain(
     }
     const groundY = heightAt(terrain, p.x, p.z);
     if (p.y <= groundY + clearance) {
-      return { hit: true, point: { x: p.x, y: Math.max(p.y, groundY + 0.3), z: p.z } };
+      return { hit: true, point: { x: p.x, y: Math.max(p.y, groundY + 0.5), z: p.z } };
     }
   }
 

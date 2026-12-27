@@ -1,24 +1,26 @@
 import * as THREE from 'three';
-import { hash2 } from '../sim/rng';
-import { BIOME, biomeAtCell, coastlineX, heightAtCell, type Terrain } from '../sim/terrain';
+import { CONFIG } from '../config';
+import type { Terrain } from '../sim/terrain';
+import type {
+  TerrainChunkWorkerRequest,
+  TerrainChunkWorkerResponse,
+} from '../sim/terrainChunkWorker';
+import {
+  buildChunkPayload,
+  buildTerrainColorAoBytes,
+  computeChunkSpecs,
+  type ChunkLodData,
+  type ChunkMeshPayload,
+  type ChunkSpec,
+} from '../sim/terrainMesher';
 
-/** Mountain/alpine colour bands by column height. */
-const MOUNTAIN_BANDS: { maxH: number; color: number }[] = [
-  { maxH: 4, color: 0x7fae4e },
-  { maxH: 7, color: 0x6c9c42 },
-  { maxH: 10, color: 0x5d8a3a },
-  { maxH: 15, color: 0x7a7347 },
-  { maxH: 22, color: 0x8a7d6b },
-  { maxH: 28, color: 0x9a948c },
-  { maxH: 999, color: 0xeef2f5 }, // alpine snow
-];
-
-// 48x48 chunks -> 6x6 = 36 chunks on 288x288 (keeps draw calls well under 100!).
-const CHUNK_SIZE = 48;
-
-function mountainBandColor(h: number): number {
-  for (const b of MOUNTAIN_BANDS) if (h <= b.maxH) return b.color;
-  return MOUNTAIN_BANDS[MOUNTAIN_BANDS.length - 1].color;
+export interface TerrainChunkEntry {
+  readonly mesh: THREE.Mesh;
+  readonly lods: readonly [THREE.BufferGeometry, THREE.BufferGeometry, THREE.BufferGeometry];
+  readonly centerX: number;
+  readonly centerZ: number;
+  readonly halfHeight: number;
+  activeLod: 0 | 1 | 2;
 }
 
 export interface TerrainChunkGroup {
@@ -28,74 +30,29 @@ export interface TerrainChunkGroup {
   readonly coverageTexture: THREE.DataTexture;
   readonly coverageData: Uint8Array;
   readonly chunkCount: number;
-  readonly triangleCount: number;
+  readonly lod0Triangles: number;
+  readonly lod1Triangles: number;
+  readonly lod2Triangles: number;
+  /** Update per-chunk LOD selection from camera world position (with hysteresis). */
+  updateLod(cameraPos: THREE.Vector3): { lod0: number; lod1: number; lod2: number };
   setCoverageEnabled(enabled: boolean): void;
   updateCoverage(data: Uint8Array): void;
   dispose(): void;
 }
 
-/**
- * Bake a per-column world-space sRGB texture preserving exact biome palettes
- * (alpine mountains, sunlit jungle clearings, deep jungle floor, golden beach
- * sand, turquoise-to-deep ocean) and subtle voxel jitter after greedy meshing.
- */
-function buildTerrainColorTexture(t: Terrain): THREE.DataTexture {
-  const data = new Uint8Array(t.width * t.depth * 4);
-  const c = new THREE.Color();
-
-  for (let cz = 0; cz < t.depth; cz++) {
-    const shoreX = coastlineX(cz + 0.5);
-    for (let cx = 0; cx < t.width; cx++) {
-      const h = heightAtCell(t, cx, cz);
-      const b = biomeAtCell(t, cx, cz);
-      const jitter = (hash2(cx, cz, 99) - 0.5) * 0.055;
-
-      if (b === BIOME.SEA) {
-        // Shallow turquoise surf near shore blending into deep ocean blue.
-        const distSea = Math.max(0, cx + 0.5 - shoreX);
-        if (distSea < 5) c.setHex(0x67e8f9); // foamy surf edge
-        else if (distSea < 18) c.setHex(0x0ea5e9);
-        else if (distSea < 42) c.setHex(0x0284c7);
-        else c.setHex(0x0369a1);
-        c.offsetHSL(0, 0, jitter * 0.65);
-      } else if (b === BIOME.BEACH) {
-        c.setHex(h <= 2 ? 0xf3dfa2 : 0xe9cf86);
-        c.offsetHSL(0, 0, jitter * 0.8);
-      } else if (b === BIOME.JUNGLE_CANOPY) {
-        c.setHex(0x2d5a27); // rich shaded jungle floor under canopy
-        c.offsetHSL(0, 0, jitter);
-      } else if (b === BIOME.JUNGLE_CLEARING) {
-        c.setHex(h > 10 ? 0x6f7a52 : 0x7cb342); // bright sunlit clearing grass
-        c.offsetHSL(0, 0, jitter);
-      } else if (b === BIOME.CITY) {
-        c.setHex(0x7ca655);
-        c.offsetHSL(0, 0, jitter * 0.5);
-      } else {
-        c.setHex(mountainBandColor(h));
-        c.offsetHSL(0, 0, jitter);
-      }
-
-      c.convertLinearToSRGB();
-      const idx = (cz * t.width + cx) * 4;
-      data[idx] = Math.round(Math.min(1, Math.max(0, c.r)) * 255);
-      data[idx + 1] = Math.round(Math.min(1, Math.max(0, c.g)) * 255);
-      data[idx + 2] = Math.round(Math.min(1, Math.max(0, c.b)) * 255);
-      data[idx + 3] = 255;
-    }
-  }
-
-  const tex = new THREE.DataTexture(data, t.width, t.depth, THREE.RGBAFormat);
-  tex.magFilter = THREE.NearestFilter;
-  tex.minFilter = THREE.NearestFilter;
-  tex.generateMipmaps = false;
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.needsUpdate = true;
-  return tex;
+function createGeometryFromLodData(data: ChunkLodData): THREE.BufferGeometry {
+  const geom = new THREE.BufferGeometry();
+  geom.setAttribute('position', new THREE.BufferAttribute(data.positions, 3));
+  geom.setAttribute('normal', new THREE.BufferAttribute(data.normals, 3));
+  geom.setIndex(new THREE.BufferAttribute(data.indices, 1));
+  geom.computeBoundingBox();
+  geom.computeBoundingSphere();
+  return geom;
 }
 
 function buildCoverageTexture(t: Terrain): { tex: THREE.DataTexture; data: Uint8Array } {
-  const data = new Uint8Array(t.width * t.depth * 4);
-  const tex = new THREE.DataTexture(data, t.width, t.depth, THREE.RGBAFormat);
+  const data = new Uint8Array(t.gridWidth * t.gridDepth * 4);
+  const tex = new THREE.DataTexture(data, t.gridWidth, t.gridDepth, THREE.RGBAFormat);
   tex.magFilter = THREE.NearestFilter;
   tex.minFilter = THREE.NearestFilter;
   tex.generateMipmaps = false;
@@ -104,8 +61,12 @@ function buildCoverageTexture(t: Terrain): { tex: THREE.DataTexture; data: Uint8
 }
 
 /**
- * Cheap Lambert material patched via onBeforeCompile to sample per-voxel
- * colours and tri-state radar coverage (blind / sea-clutter / clear).
+ * Cheap Lambert material patched via onBeforeCompile to sample:
+ *   - per-column sRGB biome colour (colorTex.rgb)
+ *   - baked voxel AO + static mountain sun-occlusion shadow (colorTex.a)
+ *   - tri-state radar coverage (blind / sea-clutter / clear)
+ * Works seamlessly across LOD0 (2m), LOD1 (4m), and LOD2 (8m) without losing
+ * individual 2m voxel colour variation!
  */
 function createTerrainMaterial(
   t: Terrain,
@@ -114,12 +75,13 @@ function createTerrainMaterial(
   uniformsOut: { uHasCoverage: { value: number } },
 ): THREE.MeshLambertMaterial {
   const mat = new THREE.MeshLambertMaterial({ color: 0xffffff });
-  mat.customProgramCacheKey = () => 'skyfall-voxel-terrain-v2';
+  mat.customProgramCacheKey = () => 'skyfall-voxel-terrain-v3-2m-ao';
 
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uTerrainColorTex = { value: colorTex };
     shader.uniforms.uCoverageTex = { value: coverageTex };
-    shader.uniforms.uTerrainSize = { value: new THREE.Vector2(t.width, t.depth) };
+    shader.uniforms.uGridSize = { value: new THREE.Vector2(t.gridWidth, t.gridDepth) };
+    shader.uniforms.uCellSize = { value: t.cellSize };
     shader.uniforms.uHasCoverage = uniformsOut.uHasCoverage;
 
     shader.vertexShader = shader.vertexShader
@@ -142,7 +104,8 @@ function createTerrainMaterial(
         `#include <common>
         uniform sampler2D uTerrainColorTex;
         uniform sampler2D uCoverageTex;
-        uniform vec2 uTerrainSize;
+        uniform vec2 uGridSize;
+        uniform float uCellSize;
         uniform float uHasCoverage;
         varying vec3 vVoxelWorldPos;
         varying vec3 vVoxelWorldNormal;`,
@@ -150,13 +113,15 @@ function createTerrainMaterial(
       .replace(
         '#include <color_fragment>',
         `#include <color_fragment>
-        vec2 voxelCell = floor(vVoxelWorldPos.xz - vVoxelWorldNormal.xz * 0.05);
-        vec2 voxelUv = (clamp(voxelCell, vec2(0.0), uTerrainSize - 1.0) + 0.5) / uTerrainSize;
-        vec3 baseCol = texture2D(uTerrainColorTex, voxelUv).rgb;
+        vec2 voxelCell = floor((vVoxelWorldPos.xz - vVoxelWorldNormal.xz * 0.05) / uCellSize);
+        vec2 voxelUv = (clamp(voxelCell, vec2(0.0), uGridSize - 1.0) + 0.5) / uGridSize;
+        vec4 baseSample = texture2D(uTerrainColorTex, voxelUv);
+        vec3 baseCol = baseSample.rgb;
+        float bakedLight = baseSample.a;
         float isTop = step(0.5, vVoxelWorldNormal.y);
-        float strata = 1.0 + (fract(sin(floor(vVoxelWorldPos.y) * 12.9898) * 43758.5453) - 0.5) * 0.07;
-        float shade = mix(0.73 * strata, 1.0, isTop);
-        vec3 finalCol = baseCol * shade;
+        float strata = 1.0 + (fract(sin(floor(vVoxelWorldPos.y / uCellSize) * 12.9898) * 43758.5453) - 0.5) * 0.08;
+        float faceShade = mix(0.74 * strata * mix(0.84, 1.0, bakedLight), bakedLight, isTop);
+        vec3 finalCol = baseCol * faceShade;
         if (uHasCoverage > 0.5) {
           float cov = texture2D(uCoverageTex, voxelUv).r;
           if (cov > 0.75) {
@@ -178,211 +143,59 @@ function createTerrainMaterial(
   return mat;
 }
 
-function buildChunkGeometry(t: Terrain, x0: number, z0: number, cw: number, cd: number): THREE.BufferGeometry {
-  const positions: number[] = [];
-  const normals: number[] = [];
-  const indices: number[] = [];
-  let vertCount = 0;
-
-  const pushQuad = (
-    ax: number, ay: number, az: number,
-    bx: number, by: number, bz: number,
-    cx: number, cy: number, cz: number,
-    dx: number, dy: number, dz: number,
-    nx: number, ny: number, nz: number,
-  ) => {
-    positions.push(ax, ay, az, bx, by, bz, cx, cy, cz, dx, dy, dz);
-    normals.push(nx, ny, nz, nx, ny, nz, nx, ny, nz, nx, ny, nz);
-    indices.push(vertCount, vertCount + 1, vertCount + 2, vertCount, vertCount + 2, vertCount + 3);
-    vertCount += 4;
-  };
-
-  // 1. Greedy-mesh top (+Y) faces within the chunk.
-  const visited = new Uint8Array(cw * cd);
-  for (let lz = 0; lz < cd; lz++) {
-    for (let lx = 0; lx < cw; lx++) {
-      if (visited[lz * cw + lx]) continue;
-      const h = heightAtCell(t, x0 + lx, z0 + lz);
-
-      let w = 1;
-      while (lx + w < cw && !visited[lz * cw + (lx + w)] && heightAtCell(t, x0 + lx + w, z0 + lz) === h) {
-        w++;
-      }
-
-      let d = 1;
-      outer: while (lz + d < cd) {
-        for (let k = 0; k < w; k++) {
-          if (visited[(lz + d) * cw + (lx + k)] || heightAtCell(t, x0 + lx + k, z0 + lz + d) !== h) {
-            break outer;
-          }
-        }
-        d++;
-      }
-
-      for (let dz = 0; dz < d; dz++) {
-        for (let dx = 0; dx < w; dx++) {
-          visited[(lz + dz) * cw + (lx + dx)] = 1;
-        }
-      }
-
-      const X0 = x0 + lx;
-      const X1 = X0 + w;
-      const Z0 = z0 + lz;
-      const Z1 = Z0 + d;
-      pushQuad(X0, h, Z0, X0, h, Z1, X1, h, Z1, X1, h, Z0, 0, 1, 0);
-    }
-  }
-
-  // 2. Greedy-mesh +X and -X exposed cliff faces along Z strips.
-  for (let lx = 0; lx < cw; lx++) {
-    const cx = x0 + lx;
-
-    let lz = 0;
-    while (lz < cd) {
-      const h = heightAtCell(t, cx, z0 + lz);
-      const nh = heightAtCell(t, cx + 1, z0 + lz);
-      if (h <= nh) {
-        lz++;
-        continue;
-      }
-      const bottom = nh;
-      const top = h;
-      let span = 1;
-      while (
-        lz + span < cd &&
-        heightAtCell(t, cx, z0 + lz + span) === top &&
-        heightAtCell(t, cx + 1, z0 + lz + span) === bottom
-      ) {
-        span++;
-      }
-      const X = cx + 1;
-      const Z0 = z0 + lz;
-      const Z1 = Z0 + span;
-      pushQuad(X, bottom, Z1, X, bottom, Z0, X, top, Z0, X, top, Z1, 1, 0, 0);
-      lz += span;
-    }
-
-    lz = 0;
-    while (lz < cd) {
-      const h = heightAtCell(t, cx, z0 + lz);
-      const nh = heightAtCell(t, cx - 1, z0 + lz);
-      if (h <= nh) {
-        lz++;
-        continue;
-      }
-      const bottom = nh;
-      const top = h;
-      let span = 1;
-      while (
-        lz + span < cd &&
-        heightAtCell(t, cx, z0 + lz + span) === top &&
-        heightAtCell(t, cx - 1, z0 + lz + span) === bottom
-      ) {
-        span++;
-      }
-      const X = cx;
-      const Z0 = z0 + lz;
-      const Z1 = Z0 + span;
-      pushQuad(X, bottom, Z0, X, bottom, Z1, X, top, Z1, X, top, Z0, -1, 0, 0);
-      lz += span;
-    }
-  }
-
-  // 3. Greedy-mesh +Z and -Z exposed cliff faces along X strips.
-  for (let lz = 0; lz < cd; lz++) {
-    const cz = z0 + lz;
-
-    let lx = 0;
-    while (lx < cw) {
-      const h = heightAtCell(t, x0 + lx, cz);
-      const nh = heightAtCell(t, x0 + lx, cz + 1);
-      if (h <= nh) {
-        lx++;
-        continue;
-      }
-      const bottom = nh;
-      const top = h;
-      let span = 1;
-      while (
-        lx + span < cw &&
-        heightAtCell(t, x0 + lx + span, cz) === top &&
-        heightAtCell(t, x0 + lx + span, cz + 1) === bottom
-      ) {
-        span++;
-      }
-      const X0 = x0 + lx;
-      const X1 = X0 + span;
-      const Z = cz + 1;
-      pushQuad(X0, bottom, Z, X1, bottom, Z, X1, top, Z, X0, top, Z, 0, 0, 1);
-      lx += span;
-    }
-
-    lx = 0;
-    while (lx < cw) {
-      const h = heightAtCell(t, x0 + lx, cz);
-      const nh = heightAtCell(t, x0 + lx, cz - 1);
-      if (h <= nh) {
-        lx++;
-        continue;
-      }
-      const bottom = nh;
-      const top = h;
-      let span = 1;
-      while (
-        lx + span < cw &&
-        heightAtCell(t, x0 + lx + span, cz) === top &&
-        heightAtCell(t, x0 + lx + span, cz - 1) === bottom
-      ) {
-        span++;
-      }
-      const X0 = x0 + lx;
-      const X1 = X0 + span;
-      const Z = cz;
-      pushQuad(X1, bottom, Z, X0, bottom, Z, X0, top, Z, X1, top, Z, 0, 0, -1);
-      lx += span;
-    }
-  }
-
-  const geom = new THREE.BufferGeometry();
-  geom.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  geom.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
-  geom.setIndex(indices);
-  geom.computeBoundingBox();
-  geom.computeBoundingSphere();
-  return geom;
-}
-
-/**
- * Builds the terrain as frustum-culled greedy-meshed chunks containing only
- * exposed faces, with per-voxel biome colours and radar coverage via texture.
- */
-export function buildTerrainChunks(t: Terrain): TerrainChunkGroup {
+function assembleChunkGroup(
+  t: Terrain,
+  colorBytes: Uint8Array,
+  payloads: ChunkMeshPayload[],
+): TerrainChunkGroup {
   const group = new THREE.Group();
   group.name = 'terrain-chunks';
 
-  const colorTexture = buildTerrainColorTexture(t);
+  const colorTexture = new THREE.DataTexture(
+    colorBytes,
+    t.gridWidth,
+    t.gridDepth,
+    THREE.RGBAFormat,
+  );
+  colorTexture.magFilter = THREE.NearestFilter;
+  colorTexture.minFilter = THREE.NearestFilter;
+  colorTexture.generateMipmaps = false;
+  colorTexture.colorSpace = THREE.SRGBColorSpace;
+  colorTexture.needsUpdate = true;
+
   const { tex: coverageTexture, data: coverageData } = buildCoverageTexture(t);
   const uniforms = { uHasCoverage: { value: 0 } };
   const material = createTerrainMaterial(t, colorTexture, coverageTexture, uniforms);
 
-  const geometries: THREE.BufferGeometry[] = [];
-  let triangleCount = 0;
+  const entries: TerrainChunkEntry[] = [];
+  let lod0Triangles = 0;
+  let lod1Triangles = 0;
+  let lod2Triangles = 0;
 
-  for (let z0 = 0; z0 < t.depth; z0 += CHUNK_SIZE) {
-    const cd = Math.min(CHUNK_SIZE, t.depth - z0);
-    for (let x0 = 0; x0 < t.width; x0 += CHUNK_SIZE) {
-      const cw = Math.min(CHUNK_SIZE, t.width - x0);
-      const geom = buildChunkGeometry(t, x0, z0, cw, cd);
-      geometries.push(geom);
-      triangleCount += (geom.index ? geom.index.count : 0) / 3;
+  for (const p of payloads) {
+    const g0 = createGeometryFromLodData(p.lods[0]);
+    const g1 = createGeometryFromLodData(p.lods[1]);
+    const g2 = createGeometryFromLodData(p.lods[2]);
+    lod0Triangles += p.lods[0].triangleCount;
+    lod1Triangles += p.lods[1].triangleCount;
+    lod2Triangles += p.lods[2].triangleCount;
 
-      const mesh = new THREE.Mesh(geom, material);
-      mesh.castShadow = true;
-      mesh.receiveShadow = true;
-      mesh.frustumCulled = true;
-      mesh.name = `terrain-${x0}-${z0}`;
-      group.add(mesh);
-    }
+    // Start on LOD1 so initial frame is immediately fast before first updateLod.
+    const mesh = new THREE.Mesh(g1, material);
+    mesh.castShadow = false;
+    mesh.receiveShadow = false;
+    mesh.frustumCulled = true;
+    mesh.name = `terrain-${p.x0}-${p.z0}`;
+    group.add(mesh);
+
+    entries.push({
+      mesh,
+      lods: [g0, g1, g2],
+      centerX: p.centerX,
+      centerZ: p.centerZ,
+      halfHeight: p.maxHeight * 0.5,
+      activeLod: 1,
+    });
   }
 
   return {
@@ -391,13 +204,52 @@ export function buildTerrainChunks(t: Terrain): TerrainChunkGroup {
     colorTexture,
     coverageTexture,
     coverageData,
-    chunkCount: geometries.length,
-    triangleCount,
+    chunkCount: entries.length,
+    lod0Triangles,
+    lod1Triangles,
+    lod2Triangles,
+    updateLod(cameraPos: THREE.Vector3) {
+      const d1 = CONFIG.lod.chunkLod1Dist;
+      const d2 = CONFIG.lod.chunkLod2Dist;
+      const hyst = CONFIG.lod.chunkHysteresis;
+      let c0 = 0;
+      let c1 = 0;
+      let c2 = 0;
+
+      for (const e of entries) {
+        const dx = cameraPos.x - e.centerX;
+        const dy = cameraPos.y - e.halfHeight;
+        const dz = cameraPos.z - e.centerZ;
+        const dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
+
+        let nextLod: 0 | 1 | 2 = e.activeLod;
+        if (e.activeLod === 0) {
+          if (dist > d2 + hyst) nextLod = 2;
+          else if (dist > d1 + hyst) nextLod = 1;
+        } else if (e.activeLod === 1) {
+          if (dist < d1 - hyst) nextLod = 0;
+          else if (dist > d2 + hyst) nextLod = 2;
+        } else {
+          if (dist < d1 - hyst) nextLod = 0;
+          else if (dist < d2 - hyst) nextLod = 1;
+        }
+
+        if (nextLod !== e.activeLod) {
+          e.activeLod = nextLod;
+          e.mesh.geometry = e.lods[nextLod];
+        }
+        if (e.activeLod === 0) c0++;
+        else if (e.activeLod === 1) c1++;
+        else c2++;
+      }
+
+      return { lod0: c0, lod1: c1, lod2: c2 };
+    },
     setCoverageEnabled(enabled: boolean) {
       uniforms.uHasCoverage.value = enabled ? 1 : 0;
     },
     updateCoverage(mask: Uint8Array) {
-      const n = Math.min(mask.length, t.width * t.depth);
+      const n = Math.min(mask.length, t.gridWidth * t.gridDepth);
       for (let i = 0; i < n; i++) {
         const v = mask[i];
         coverageData[i * 4] = v;
@@ -408,10 +260,175 @@ export function buildTerrainChunks(t: Terrain): TerrainChunkGroup {
       coverageTexture.needsUpdate = true;
     },
     dispose() {
-      for (const g of geometries) g.dispose();
+      for (const e of entries) {
+        e.lods[0].dispose();
+        e.lods[1].dispose();
+        e.lods[2].dispose();
+      }
       material.dispose();
       colorTexture.dispose();
       coverageTexture.dispose();
     },
   };
+}
+
+/** Synchronous fallback chunk builder (used if Web Workers are unavailable). */
+export function buildTerrainChunksSync(t: Terrain): TerrainChunkGroup {
+  const colorBytes = buildTerrainColorAoBytes(
+    t.heights,
+    t.biomes,
+    t.gridWidth,
+    t.gridDepth,
+    t.cellSize,
+    CONFIG.render.sunDirection,
+  );
+  const specs = computeChunkSpecs(t.gridWidth, t.gridDepth, CONFIG.terrain.chunkCells);
+  const payloads = specs.map((s) =>
+    buildChunkPayload(t.heights, t.gridWidth, t.gridDepth, t.cellSize, s),
+  );
+  return assembleChunkGroup(t, colorBytes, payloads);
+}
+
+/**
+ * Build all 64 3-LOD greedy-meshed terrain chunks and baked color/AO/shadow
+ * texture asynchronously across a Web Worker pool, reporting live progress for
+ * the loading bar.
+ */
+export async function buildTerrainChunksAsync(
+  t: Terrain,
+  onProgress?: (fraction: number, statusText: string) => void,
+): Promise<TerrainChunkGroup> {
+  if (typeof Worker === 'undefined') {
+    onProgress?.(0.5, 'Building terrain chunks...');
+    const group = buildTerrainChunksSync(t);
+    onProgress?.(1, 'Ready');
+    return group;
+  }
+
+  const specs = computeChunkSpecs(t.gridWidth, t.gridDepth, CONFIG.terrain.chunkCells);
+  const totalChunks = specs.length;
+  const workerCount = Math.min(4, Math.max(2, (navigator.hardwareConcurrency || 4) - 1));
+  const workers: Worker[] = [];
+
+  try {
+    for (let i = 0; i < workerCount; i++) {
+      workers.push(
+        new Worker(new URL('../sim/terrainChunkWorker.ts', import.meta.url), {
+          type: 'module',
+        }),
+      );
+    }
+  } catch {
+    workers.forEach((w) => w.terminate());
+    onProgress?.(0.5, 'Building terrain chunks...');
+    const group = buildTerrainChunksSync(t);
+    onProgress?.(1, 'Ready');
+    return group;
+  }
+
+  onProgress?.(0.08, `Meshing ${totalChunks} chunks (3 LODs) + lighting...`);
+
+  const payloads: ChunkMeshPayload[] = new Array(totalChunks);
+  let colorBytes: Uint8Array | null = null;
+  let chunksCompleted = 0;
+  let colorDone = false;
+
+  const emitProgress = () => {
+    const frac = 0.08 + (chunksCompleted / totalChunks) * 0.78 + (colorDone ? 0.12 : 0);
+    onProgress?.(
+      Math.min(0.98, frac),
+      `Meshing terrain chunks (${chunksCompleted} / ${totalChunks})...`,
+    );
+  };
+
+  // Partition chunks evenly across worker pool.
+  const buckets: ChunkSpec[][] = Array.from({ length: workerCount }, () => []);
+  specs.forEach((s, i) => buckets[i % workerCount].push(s));
+
+  const promises: Promise<void>[] = [];
+
+  // Worker 0 also bakes the color + AO + static sun-shadow RGBA texture.
+  const colorPromise = new Promise<void>((resolve, reject) => {
+    const w = workers[0];
+    const handler = (e: MessageEvent<TerrainChunkWorkerResponse>) => {
+      if (e.data.kind === 'colorAoDone') {
+        w.removeEventListener('message', handler);
+        colorBytes = e.data.rgba;
+        colorDone = true;
+        emitProgress();
+        resolve();
+      }
+    };
+    w.addEventListener('message', handler);
+    w.addEventListener('error', (err) => reject(err), { once: true });
+    const req: TerrainChunkWorkerRequest = {
+      kind: 'buildColorAo',
+      requestId: 1,
+      heights: t.heights,
+      biomes: t.biomes,
+      gridWidth: t.gridWidth,
+      gridDepth: t.gridDepth,
+      cellSize: t.cellSize,
+      sunDirection: CONFIG.render.sunDirection,
+    };
+    w.postMessage(req);
+  });
+  promises.push(colorPromise);
+
+  // All workers mesh their assigned chunk slices in parallel.
+  for (let wi = 0; wi < workerCount; wi++) {
+    const bucket = buckets[wi];
+    if (bucket.length === 0) continue;
+    const w = workers[wi];
+    const p = new Promise<void>((resolve, reject) => {
+      const handler = (e: MessageEvent<TerrainChunkWorkerResponse>) => {
+        if (e.data.kind === 'chunksBatch') {
+          for (const c of e.data.chunks) {
+            payloads[c.chunkIndex] = c;
+          }
+          chunksCompleted += e.data.chunks.length;
+          emitProgress();
+        } else if (e.data.kind === 'chunksDone') {
+          w.removeEventListener('message', handler);
+          resolve();
+        }
+      };
+      w.addEventListener('message', handler);
+      w.addEventListener('error', (err) => reject(err), { once: true });
+      const req: TerrainChunkWorkerRequest = {
+        kind: 'buildChunks',
+        requestId: wi + 10,
+        heights: t.heights,
+        gridWidth: t.gridWidth,
+        gridDepth: t.gridDepth,
+        cellSize: t.cellSize,
+        specs: bucket,
+      };
+      w.postMessage(req);
+    });
+    promises.push(p);
+  }
+
+  try {
+    await Promise.all(promises);
+  } finally {
+    workers.forEach((w) => w.terminate());
+  }
+
+  onProgress?.(0.99, 'Uploading chunk buffers to GPU...');
+  const group = assembleChunkGroup(
+    t,
+    colorBytes ??
+      buildTerrainColorAoBytes(
+        t.heights,
+        t.biomes,
+        t.gridWidth,
+        t.gridDepth,
+        t.cellSize,
+        CONFIG.render.sunDirection,
+      ),
+    payloads,
+  );
+  onProgress?.(1, 'Ready');
+  return group;
 }

@@ -11,8 +11,8 @@ export interface CoverageRadarInput {
 }
 
 /**
- * Compute a `width x depth` coverage byte mask at `flightAltitude` using the
- * exact same `hasRadarDetection()` / `hasLineOfSight()` function used for
+ * Compute a `gridWidth x gridDepth` coverage byte mask at `flightAltitude` using
+ * the exact same `hasRadarDetection()` / `hasLineOfSight()` function used for
  * missile detection (including mountain ridges AND jungle tree canopy!).
  *
  * Encoded values:
@@ -25,7 +25,10 @@ export function computeCoverageMask(
   radars: readonly CoverageRadarInput[],
   flightAltitude: number,
 ): Uint8Array {
-  const mask = new Uint8Array(terrain.width * terrain.depth);
+  const gw = terrain.gridWidth;
+  const gd = terrain.gridDepth;
+  const cs = terrain.cellSize;
+  const mask = new Uint8Array(gw * gd);
   if (radars.length === 0) return mask;
 
   const target: Vec3 = { x: 0, y: flightAltitude, z: 0 };
@@ -35,21 +38,21 @@ export function computeCoverageMask(
     const r = radar.range;
     const facing = radar.facingRad ?? 0;
     const fov = radar.fovDeg ?? 360;
-    const minX = Math.max(0, Math.floor(radar.eyePos.x - r));
-    const maxX = Math.min(terrain.width - 1, Math.ceil(radar.eyePos.x + r));
-    const minZ = Math.max(0, Math.floor(radar.eyePos.z - r));
-    const maxZ = Math.min(terrain.depth - 1, Math.ceil(radar.eyePos.z + r));
+    const minCx = Math.max(0, Math.floor((radar.eyePos.x - r) / cs));
+    const maxCx = Math.min(gw - 1, Math.ceil((radar.eyePos.x + r) / cs));
+    const minCz = Math.max(0, Math.floor((radar.eyePos.z - r) / cs));
+    const maxCz = Math.min(gd - 1, Math.ceil((radar.eyePos.z + r) / cs));
     const rSq = r * r;
 
-    for (let cz = minZ; cz <= maxZ; cz++) {
-      const rowOffset = cz * terrain.width;
-      const tz = cz + 0.5;
+    for (let cz = minCz; cz <= maxCz; cz++) {
+      const rowOffset = cz * gw;
+      const tz = (cz + 0.5) * cs;
       const dz = tz - radar.eyePos.z;
       const dzSq = dz * dz;
-      for (let cx = minX; cx <= maxX; cx++) {
+      for (let cx = minCx; cx <= maxCx; cx++) {
         const idx = rowOffset + cx;
         if (mask[idx] !== 0) continue;
-        const tx = cx + 0.5;
+        const tx = (cx + 0.5) * cs;
         const dx = tx - radar.eyePos.x;
         if (dx * dx + dzSq > rSq) continue;
         target.x = tx;

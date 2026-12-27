@@ -19,7 +19,7 @@ const POOL_SIZE = 16;
 const MAX_DODGE_PIPS = 2;
 
 function createSharedReticleGeometry(): THREE.BufferGeometry {
-  const s = 3.8;
+  const s = 9.0;
   const pts = [
     new THREE.Vector3(0, s, 0),
     new THREE.Vector3(s, 0, 0),
@@ -65,7 +65,7 @@ export class MissileView {
   constructor() {
     this.group.name = 'missiles';
     this.reticleGeom = createSharedReticleGeometry();
-    this.dodgePipGeom = new THREE.OctahedronGeometry(0.75, 0);
+    this.dodgePipGeom = new THREE.OctahedronGeometry(2.0, 0);
     this.dodgePipMat = new THREE.MeshBasicMaterial({
       color: 0xfacc15,
       depthTest: false,
@@ -127,9 +127,16 @@ export class MissileView {
     }
   }
 
-  sync(world: SimWorld, alpha: number, camera: THREE.Camera, hoveredMissileId: number | null): void {
+  sync(
+    world: SimWorld,
+    alpha: number,
+    camera: THREE.Camera,
+    cameraDistance: number,
+    hoveredMissileId: number | null,
+  ): void {
     this.camRight.set(1, 0, 0).applyQuaternion(camera.quaternion);
     this.camUp.set(0, 1, 0).applyQuaternion(camera.quaternion);
+    const zoomScale = Math.max(0.85, cameraDistance / 420);
 
     let used = 0;
     for (const m of world.missiles) {
@@ -139,7 +146,7 @@ export class MissileView {
       slot.mesh.visible = true;
       slot.trail.visible = true;
       slot.reticle.visible = true;
-      this.updateSlot(slot, m, alpha, camera, m.id === hoveredMissileId);
+      this.updateSlot(slot, m, alpha, camera, zoomScale, m.id === hoveredMissileId);
     }
 
     for (let i = used; i < this.pool.length; i++) {
@@ -193,6 +200,7 @@ export class MissileView {
     m: Missile,
     alpha: number,
     camera: THREE.Camera,
+    zoomScale: number,
     hovered: boolean,
   ): void {
     if (slot.currentModelId !== m.def.modelId) {
@@ -211,10 +219,12 @@ export class MissileView {
 
     slot.reticle.position.set(x, y, z);
     slot.reticle.quaternion.copy(camera.quaternion);
-    slot.reticle.scale.setScalar(hovered ? 1.45 : m.revealedDecoy ? 0.85 : 1.0);
+    slot.reticle.scale.setScalar(
+      zoomScale * (hovered ? 1.45 : m.revealedDecoy ? 0.85 : 1.0),
+    );
     const baseHex = m.revealedDecoy ? 0x9ca3af : m.def.maxDodges > 0 ? 0xf97316 : 0xff4d4f;
     slot.reticleMat.color.setHex(hovered ? 0xffe066 : baseHex);
-    slot.reticleMat.opacity = hovered ? 1.0 : m.revealedDecoy ? 0.55 : 0.86;
+    slot.reticleMat.opacity = hovered ? 1.0 : m.revealedDecoy ? 0.55 : 0.88;
 
     // Show remaining dodge pips above reticle once tracked long enough.
     const showDodges = m.dodgesRevealed ? Math.min(MAX_DODGE_PIPS, m.dodgesRemaining) : 0;
@@ -222,14 +232,15 @@ export class MissileView {
       const pip = slot.dodgePips[k];
       pip.visible = k < showDodges;
       if (pip.visible) {
-        const spacing = 1.9;
+        const spacing = 5.2 * zoomScale;
         const offsetX = (k - (showDodges - 1) * 0.5) * spacing;
-        const upDist = 5.4;
+        const upDist = 13.5 * zoomScale;
         pip.position.set(
           x + this.camUp.x * upDist + this.camRight.x * offsetX,
           y + this.camUp.y * upDist + this.camRight.y * offsetX,
           z + this.camUp.z * upDist + this.camRight.z * offsetX,
         );
+        pip.scale.setScalar(zoomScale);
         pip.quaternion.copy(camera.quaternion);
       }
     }

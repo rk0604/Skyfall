@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { CONFIG } from '../config';
 import { heightAt } from '../sim/terrain';
 import type { SimWorld } from '../sim/world';
 
@@ -6,7 +7,7 @@ const MAX_BLOBS = 48;
 
 /**
  * Cheap instanced blob shadows under all flying tracked missiles and
- * interceptors (1 draw call total, zero shadow-map cost).
+ * interceptors (1 draw call total, hidden automatically when zoomed out).
  */
 export class BlobShadowView {
   readonly mesh: THREE.InstancedMesh;
@@ -29,7 +30,13 @@ export class BlobShadowView {
     this.mesh.name = 'blob-shadows';
   }
 
-  sync(world: SimWorld, alpha: number): void {
+  sync(world: SimWorld, alpha: number, cameraDistance: number): void {
+    if (cameraDistance >= CONFIG.lod.hideBlobShadowsDist) {
+      this.mesh.visible = false;
+      this.mesh.count = 0;
+      return;
+    }
+
     let idx = 0;
 
     for (const m of world.missiles) {
@@ -39,9 +46,9 @@ export class BlobShadowView {
       const z = m.prevPos.z + (m.pos.z - m.prevPos.z) * alpha;
       const groundY = heightAt(world.terrain, x, z);
       const agl = Math.max(0, y - groundY);
-      const radius = Math.max(1.1, 2.5 - agl * 0.04);
+      const radius = Math.max(2.6, 5.8 - agl * 0.03);
 
-      this.dummy.position.set(x, groundY + 0.12, z);
+      this.dummy.position.set(x, groundY + 0.25, z);
       this.dummy.scale.set(radius, 1, radius);
       this.dummy.updateMatrix();
       this.mesh.setMatrixAt(idx++, this.dummy.matrix);
@@ -54,9 +61,9 @@ export class BlobShadowView {
       const z = ic.prevPos.z + (ic.pos.z - ic.prevPos.z) * alpha;
       const groundY = heightAt(world.terrain, x, z);
       const agl = Math.max(0, y - groundY);
-      const radius = Math.max(0.8, 1.8 - agl * 0.03);
+      const radius = Math.max(1.8, 4.2 - agl * 0.025);
 
-      this.dummy.position.set(x, groundY + 0.12, z);
+      this.dummy.position.set(x, groundY + 0.25, z);
       this.dummy.scale.set(radius, 1, radius);
       this.dummy.updateMatrix();
       this.mesh.setMatrixAt(idx++, this.dummy.matrix);

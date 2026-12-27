@@ -12,7 +12,7 @@ import { segmentHitsTerrain, sweptSphereHit } from './collision';
 import { hasRadarDetection } from './los';
 import { createWave, sampleRoute, type Missile } from './missiles';
 import { mulberry32 } from './rng';
-import { BIOME, biomeAt, heightAt, losHeightAtCell, type Terrain } from './terrain';
+import { BIOME, biomeAt, heightAt, losHeightAt, type Terrain } from './terrain';
 import {
   addVec3,
   cloneVec3,
@@ -164,7 +164,13 @@ export function canPlaceUnit(
 
   const cost = unitCost(type, variantId);
   if (world.budget < cost) return { ok: false, reason: 'Not enough budget' };
-  if (x < 2 || z < 2 || x > world.terrain.width - 2 || z > world.terrain.depth - 2) {
+  const edgePad = Math.max(4, world.terrain.cellSize * 2);
+  if (
+    x < edgePad ||
+    z < edgePad ||
+    x > world.terrain.width - edgePad ||
+    z > world.terrain.depth - edgePad
+  ) {
     return { ok: false, reason: 'Out of bounds' };
   }
 
@@ -234,7 +240,7 @@ export function placeUnit(
     variantId: icId,
     interceptorDef: def,
     pos: vec3(x, groundY, z),
-    eyePos: vec3(x, groundY + 3.4, z),
+    eyePos: vec3(x, groundY + 7.5, z),
     range: def.range,
     cost: def.cost,
     facingRad: 0,
@@ -515,13 +521,13 @@ function maybeTriggerEvasiveDodge(world: SimWorld, m: Missile): void {
     m.pos.y - heightAt(world.terrain, m.pos.x - leftX * probe, m.pos.z - leftZ * probe);
 
   let sign: number;
-  if (leftClear < 2.5 && rightClear >= 2.5) sign = -1;
-  else if (rightClear < 2.5 && leftClear >= 2.5) sign = 1;
+  if (leftClear < 5.0 && rightClear >= 5.0) sign = -1;
+  else if (rightClear < 5.0 && leftClear >= 5.0) sign = 1;
   else sign = world.rng() < 0.5 ? 1 : -1;
 
   const dur = Math.max(0.1, m.def.dodgeDurationSec);
   const lateralSpeed = m.def.dodgeImpulse / dur;
-  m.dodgeVel = vec3(leftX * sign * lateralSpeed, 2.8, leftZ * sign * lateralSpeed);
+  m.dodgeVel = vec3(leftX * sign * lateralSpeed, 5.5, leftZ * sign * lateralSpeed);
   m.dodgeTimeLeft = dur;
   m.dodgesRemaining -= 1;
   m.dodgeCooldown = m.def.dodgeCooldownSec;
@@ -645,7 +651,7 @@ export function stepWorld(world: SimWorld, dt: number): void {
       actualZ >= 0 &&
       actualZ < world.terrain.depth
     ) {
-      const minY = losHeightAtCell(world.terrain, Math.floor(actualX), Math.floor(actualZ)) + 2.6;
+      const minY = losHeightAt(world.terrain, actualX, actualZ) + 5.8;
       if (actualY < minY) actualY = minY;
     }
 
@@ -755,20 +761,20 @@ export function stepWorld(world: SimWorld, dt: number): void {
     let desiredDir = distToGoal > 1e-4 ? normalizeVec3(toGoal) : cloneVec3(ic.dir);
 
     // Terrain & tree-canopy avoidance lofting: climb over hills/ridges/canopy ahead.
-    if (distToGoal > 7) {
+    if (distToGoal > 18) {
       let needClimb = 0;
-      for (const lookDist of [6, 12, 18]) {
+      for (const lookDist of [16, 32, 48]) {
         const lx = ic.pos.x + ic.dir.x * lookDist;
         const ly = ic.pos.y + ic.dir.y * lookDist;
         const lz = ic.pos.z + ic.dir.z * lookDist;
         if (lx >= 0 && lx < world.terrain.width && lz >= 0 && lz < world.terrain.depth) {
-          const obsY = losHeightAtCell(world.terrain, Math.floor(lx), Math.floor(lz));
-          const deficit = obsY + 4.5 - ly;
+          const obsY = losHeightAt(world.terrain, lx, lz);
+          const deficit = obsY + 10.0 - ly;
           if (deficit > needClimb) needClimb = deficit;
         }
       }
       if (needClimb > 0) {
-        const climbBias = Math.min(2.2, needClimb * 0.2);
+        const climbBias = Math.min(2.2, needClimb * 0.14);
         desiredDir = normalizeVec3(vec3(desiredDir.x, desiredDir.y + climbBias, desiredDir.z));
       }
     }

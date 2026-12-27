@@ -51,102 +51,102 @@ export interface Missile {
 }
 
 /**
- * Nine hand-tuned 2D waypoint routes across the 288x288 tri-biome theatre
- * converging on the city at (144, 252):
- *   - Routes 0..2: Western Mountains (passes at x=40, x=88 + alpine foothills)
+ * Nine 2D waypoint routes across the 1000x1000 m tri-biome theatre
+ * converging on the city at (500, 875):
+ *   - Routes 0..2: Western Mountains (passes at x=140, x=306 + alpine foothills)
  *   - Routes 3..5: Central Jungle (skimming through canopy & clearings)
- *   - Routes 6..8: Eastern Beach & Sea (low sea-skimming approach over water)
+ *   - Routes 6..8: Eastern Beach & Sea (low sea-skimming approach over ocean)
  */
 const ROUTE_WAYPOINTS_2D: [number, number][][] = [
-  // 0: Mountain West Pass (x=40) -> alpine west flank -> city
+  // 0: Mountain West Pass (x=140) -> alpine west flank -> city
   [
-    [38, -10],
-    [40, 44],
-    [40, 96],
-    [66, 152],
-    [68, 202],
-    [106, 236],
-    [144, 252],
+    [132, -30],
+    [140, 152],
+    [140, 332],
+    [228, 528],
+    [236, 700],
+    [368, 820],
+    [500, 875],
   ],
-  // 1: Mountain Inner Pass (x=88) -> valley corridor -> city
+  // 1: Mountain Inner Pass (x=306) -> valley corridor -> city
   [
-    [88, -10],
-    [88, 46],
-    [88, 98],
-    [72, 146],
-    [108, 194],
-    [126, 232],
-    [144, 252],
+    [306, -30],
+    [306, 160],
+    [306, 340],
+    [250, 506],
+    [374, 672],
+    [438, 805],
+    [500, 875],
   ],
   // 2: Mountain West Pass -> far western sweep -> city
   [
-    [42, -10],
-    [40, 44],
-    [40, 96],
-    [24, 156],
-    [62, 224],
-    [108, 246],
-    [144, 252],
+    [146, -30],
+    [140, 152],
+    [140, 332],
+    [92, 542],
+    [215, 778],
+    [375, 854],
+    [500, 875],
   ],
   // 3: Jungle West Canopy -> clearing hops -> city
   [
-    [126, -10],
-    [126, 52],
-    [134, 100],
-    [122, 154],
-    [126, 204],
-    [138, 234],
-    [144, 252],
+    [438, -30],
+    [438, 180],
+    [465, 348],
+    [424, 535],
+    [438, 708],
+    [480, 812],
+    [500, 875],
   ],
   // 4: Jungle Center Canopy -> deep canopy corridor -> city
   [
-    [156, -10],
-    [158, 56],
-    [164, 112],
-    [158, 166],
-    [152, 208],
-    [148, 236],
-    [144, 252],
+    [542, -30],
+    [548, 195],
+    [570, 390],
+    [548, 576],
+    [528, 722],
+    [514, 820],
+    [500, 875],
   ],
   // 5: Jungle East Edge -> canopy-to-beach border -> city
   [
-    [184, -10],
-    [182, 60],
-    [176, 122],
-    [172, 176],
-    [162, 218],
-    [150, 240],
-    [144, 252],
+    [638, -30],
+    [632, 208],
+    [612, 424],
+    [598, 610],
+    [562, 756],
+    [520, 834],
+    [500, 875],
   ],
   // 6: Sea-Skimmer Near Shore (East Ocean -> sandy beach -> city)
   [
-    [232, -10],
-    [232, 64],
-    [228, 134],
-    [216, 190],
-    [190, 226],
-    [166, 244],
-    [144, 252],
+    [806, -30],
+    [806, 222],
+    [792, 465],
+    [750, 660],
+    [660, 785],
+    [576, 846],
+    [500, 875],
   ],
   // 7: Sea-Skimmer Deep Ocean Flank -> southern bay -> city
   [
-    [268, -10],
-    [266, 74],
-    [258, 148],
-    [236, 206],
-    [206, 240],
-    [174, 250],
-    [144, 252],
+    [930, -30],
+    [924, 256],
+    [896, 514],
+    [820, 715],
+    [715, 832],
+    [604, 868],
+    [500, 875],
   ],
   // 8: Sea-to-Jungle Cut-In -> coastal bluff gap -> city
   [
-    [248, -10],
-    [244, 62],
-    [228, 122],
-    [198, 178],
-    [176, 218],
-    [158, 240],
-    [144, 252],
+    [860, -30],
+    [848, 215],
+    [792, 424],
+    [688, 618],
+    [612, 756],
+    [548, 834],
+    [500, 875],
   ],
 ];
 
@@ -178,6 +178,18 @@ function catmullRom(p0: number, p1: number, p2: number, p3: number, t: number): 
   );
 }
 
+function maxObstacleNear(terrain: Terrain, wx: number, wz: number): number {
+  const cx = Math.floor(wx / terrain.cellSize);
+  const cz = Math.floor(wz / terrain.cellSize);
+  return Math.max(
+    losHeightAtCell(terrain, cx, cz),
+    losHeightAtCell(terrain, cx + 1, cz),
+    losHeightAtCell(terrain, cx - 1, cz),
+    losHeightAtCell(terrain, cx, cz + 1),
+    losHeightAtCell(terrain, cx, cz - 1),
+  );
+}
+
 /** Build a smooth, arc-length indexed 3D route driven purely by `ThreatDef` data. */
 export function buildRoute(
   waypoints2D: [number, number][],
@@ -189,7 +201,7 @@ export function buildRoute(
   const targetY = CONFIG.missiles.targetY;
   const city = CONFIG.city;
 
-  const samplesPerSegment = 18;
+  const samplesPerSegment = 24;
   const base2D: { x: number; z: number }[] = [];
   const n = waypoints2D.length;
 
@@ -225,7 +237,7 @@ export function buildRoute(
 
     const endFade = Math.sin(u * Math.PI);
     const passDist = Math.abs(cur.z - CONFIG.terrain.ridge.centerZ);
-    const passFade = Math.min(1, Math.max(0.15, (passDist - 4) / 14));
+    const passFade = Math.min(1, Math.max(0.15, (passDist - 14) / 48));
     const latOffset =
       Math.sin(u * Math.PI * 2 * def.lateralCycles + phaseOffset) *
       def.lateralAmp *
@@ -249,19 +261,10 @@ export function buildRoute(
       y = y + (targetY - y) * k * k;
     }
 
-    // Terrain + jungle canopy clearance (so missiles skim cleanly above treetops and never clip trees!).
+    // Terrain + jungle canopy clearance so missiles skim cleanly above treetops.
     if (terrain && dCity >= city.hitRadius && x >= 0 && x < terrain.width && z >= 0 && z < terrain.depth) {
-      const cx = Math.floor(x);
-      const cz = Math.floor(z);
-      const topObs = Math.max(
-        losHeightAtCell(terrain, cx, cz),
-        losHeightAtCell(terrain, cx + 1, cz),
-        losHeightAtCell(terrain, cx - 1, cz),
-        losHeightAtCell(terrain, cx, cz + 1),
-        losHeightAtCell(terrain, cx, cz - 1),
-      );
-      // Tree crown visual top extends ~2 voxels above canopy losHeight; add +3.0 margin to clear leaves cleanly.
-      const minClearY = topObs + 3.0;
+      const topObs = maxObstacleNear(terrain, x, z);
+      const minClearY = topObs + 6.5;
       if (y < minClearY) y = minClearY;
     }
 
@@ -275,16 +278,8 @@ export function buildRoute(
       if (dCity < city.hitRadius) continue;
       const avgY = (points[i - 1].y + p.y * 2 + points[i + 1].y) * 0.25;
       if (terrain && p.x >= 0 && p.x < terrain.width && p.z >= 0 && p.z < terrain.depth) {
-        const cx = Math.floor(p.x);
-        const cz = Math.floor(p.z);
-        const topObs = Math.max(
-          losHeightAtCell(terrain, cx, cz),
-          losHeightAtCell(terrain, cx + 1, cz),
-          losHeightAtCell(terrain, cx - 1, cz),
-          losHeightAtCell(terrain, cx, cz + 1),
-          losHeightAtCell(terrain, cx, cz - 1),
-        );
-        p.y = Math.max(avgY, topObs + 2.6);
+        const topObs = maxObstacleNear(terrain, p.x, p.z);
+        p.y = Math.max(avgY, topObs + 5.8);
       } else {
         p.y = avgY;
       }

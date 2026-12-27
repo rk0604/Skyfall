@@ -53,7 +53,7 @@ export class CameraRig {
     private readonly dom: HTMLElement,
     private readonly opts: CameraRigOptions,
   ) {
-    this.camera = new THREE.PerspectiveCamera(C.fovDeg, 1, 0.5, 1500);
+    this.camera = new THREE.PerspectiveCamera(C.fovDeg, 1, C.near, C.far);
     dom.style.touchAction = 'none';
     dom.addEventListener('contextmenu', (e) => e.preventDefault());
     dom.addEventListener('pointerdown', this.onPointerDown);
@@ -77,6 +77,57 @@ export class CameraRig {
   /** Trigger a short decaying camera shake (e.g. on explosion or city impact). */
   addShake(intensity: number): void {
     this.shakeMag = Math.min(4.0, Math.max(this.shakeMag, intensity));
+  }
+
+  /** Current camera orbit distance (meters) used for LOD transitions. */
+  getDistance(): number {
+    return this.distance;
+  }
+
+  /** Current camera orbit target on the map. */
+  getTarget(): { x: number; z: number } {
+    return { x: this.target.x, z: this.target.z };
+  }
+
+  /** Instantly pan/jump the camera to focus on world coordinates (wx, wz) (e.g. from minimap click). */
+  jumpTo(wx: number, wz: number, smooth = false): void {
+    const m = C.panMargin;
+    const { width, depth } = this.opts.bounds;
+    this.goalTarget.x = clamp(wx, -m, width + m);
+    this.goalTarget.z = clamp(wz, -m, depth + m);
+    if (!smooth) {
+      this.target.x = this.goalTarget.x;
+      this.target.z = this.goalTarget.z;
+      this.apply();
+    }
+  }
+
+  private readonly cornerNdc: [number, number][] = [
+    [-1, 1],
+    [1, 1],
+    [1, -1],
+    [-1, -1],
+  ];
+  private readonly tmpCorner = new THREE.Vector3();
+
+  /** Project the 4 screen corners onto the ground plane for drawing the minimap viewport box. */
+  getViewportGroundQuad(out: { x: number; z: number }[]): void {
+    this.plane.constant = -this.target.y;
+    for (let i = 0; i < 4; i++) {
+      const [nx, ny] = this.cornerNdc[i];
+      this.ndc.set(nx, ny);
+      this.raycaster.setFromCamera(this.ndc, this.camera);
+      const hit = this.raycaster.ray.intersectPlane(this.plane, this.tmpCorner);
+      if (hit) {
+        out[i].x = hit.x;
+        out[i].z = hit.z;
+      } else {
+        // Fallback far along ray direction if corner aims above horizon.
+        const dir = this.raycaster.ray.direction;
+        out[i].x = this.camera.position.x + dir.x * 1600;
+        out[i].z = this.camera.position.z + dir.z * 1600;
+      }
+    }
   }
 
   /** Set camera pose directly (used by deterministic benchmark camera path). */

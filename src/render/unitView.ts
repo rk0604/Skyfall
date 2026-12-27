@@ -14,6 +14,7 @@ interface UnitVisual {
   readonly type: UnitType;
   readonly variantId: string;
   readonly root: THREE.Group;
+  readonly modelRoot: THREE.Group;
   readonly ring: THREE.Line;
   readonly spinner?: THREE.Object3D;
   readonly spinSpeed: number;
@@ -290,9 +291,10 @@ export class UnitView {
     configureDome(this.selectedDome, unit.range, colorHex, unit.fovDeg, unit.facingRad);
   }
 
-  sync(world: SimWorld, dtReal: number): void {
+  sync(world: SimWorld, dtReal: number, cameraDistance: number): void {
     const activeIds = new Set<number>();
     const ringOpacity = world.phase === 'setup' ? 0.38 : 0.16;
+    const showDetailedModels = cameraDistance < CONFIG.lod.unitIconDist;
     for (const m of this.ringMats.values()) m.opacity = ringOpacity;
 
     for (const u of world.units) {
@@ -303,7 +305,8 @@ export class UnitView {
         this.visuals.set(u.id, vis);
       }
 
-      if (vis.spinner && vis.spinSpeed > 0 && !world.paused) {
+      vis.modelRoot.visible = showDetailedModels;
+      if (showDetailedModels && vis.spinner && vis.spinSpeed > 0 && !world.paused) {
         const speed = world.slowMo ? vis.spinSpeed * CONFIG.sim.slowMoScale : vis.spinSpeed;
         vis.spinner.rotation.y += speed * dtReal;
       }
@@ -341,13 +344,13 @@ export class UnitView {
       colorHex = 0x38bdf8;
     }
 
-    const built = buildUnitModelById(modelId, true);
+    const built = buildUnitModelById(modelId, false);
     built.root.scale.setScalar(scale);
     built.root.rotation.y = -u.facingRad;
 
     const ring = new THREE.Line(getSectorRingGeometry(u.fovDeg), this.getRingMaterial(colorHex));
     ring.scale.setScalar(u.range);
-    ring.position.y = 0.35;
+    ring.position.y = 0.65;
     ring.rotation.y = -u.facingRad;
 
     root.add(built.root, ring);
@@ -358,6 +361,7 @@ export class UnitView {
       type: u.type,
       variantId: u.variantId,
       root,
+      modelRoot: built.root,
       ring,
       spinner: built.spinner,
       spinSpeed,

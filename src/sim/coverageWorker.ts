@@ -5,6 +5,9 @@ export interface CoverageWorkerRequest {
   readonly requestId: number;
   readonly width: number;
   readonly depth: number;
+  readonly cellSize: number;
+  readonly gridWidth: number;
+  readonly gridDepth: number;
   readonly heights: Uint8Array;
   readonly losHeights: Uint8Array;
   readonly biomes: Uint8Array;
@@ -17,9 +20,36 @@ export interface CoverageWorkerResponse {
   readonly mask: Uint8Array;
 }
 
+const EMPTY_F32 = new Float32Array(0);
+
 self.onmessage = (e: MessageEvent<CoverageWorkerRequest>) => {
-  const { requestId, width, depth, heights, losHeights, biomes, radars, flightAltitude } = e.data;
-  const terrain: Terrain = { width, depth, heights, losHeights, biomes, trees: [], rocks: [] };
+  const {
+    requestId,
+    width,
+    depth,
+    cellSize,
+    gridWidth,
+    gridDepth,
+    heights,
+    losHeights,
+    biomes,
+    radars,
+    flightAltitude,
+  } = e.data;
+  const terrain: Terrain = {
+    width,
+    depth,
+    cellSize,
+    gridWidth,
+    gridDepth,
+    heights,
+    losHeights,
+    biomes,
+    treeData: EMPTY_F32,
+    treeCount: 0,
+    rockData: EMPTY_F32,
+    rockCount: 0,
+  };
   const mask = computeCoverageMask(terrain, radars, flightAltitude);
   const response: CoverageWorkerResponse = { requestId, mask };
   (self as unknown as Worker).postMessage(response, [mask.buffer]);

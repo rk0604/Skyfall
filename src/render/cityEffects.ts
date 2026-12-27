@@ -10,10 +10,10 @@ interface PuffState {
 }
 
 const PLUME_OFFSETS: [number, number, number][] = [
-  [-5.2, 11.5, -2.5],
-  [5.0, 13.0, -3.2],
-  [-3.2, 9.5, 5.2],
-  [0.2, 17.5, 0.2],
+  [-12, 26, -6],
+  [12, 30, -8],
+  [-8, 22, 12],
+  [1, 40, 1],
 ];
 
 const PUFFS_PER_PLUME = 5;
@@ -83,12 +83,12 @@ export class CityEffectsView {
     for (let i = 0; i < activeCount; i++) {
       const puff = this.puffs[i];
       const t = (this.elapsed + puff.phase) % 1;
-      const rise = t * 14;
-      const driftX = Math.sin(t * Math.PI * 2 + puff.plumeIndex) * 1.4 + t * 2.2;
-      const driftZ = Math.cos(t * Math.PI * 2 + puff.plumeIndex) * 1.0;
+      const rise = t * 34;
+      const driftX = Math.sin(t * Math.PI * 2 + puff.plumeIndex) * 3.5 + t * 5.2;
+      const driftZ = Math.cos(t * Math.PI * 2 + puff.plumeIndex) * 2.5;
 
       this.dummy.position.set(puff.originX + driftX, puff.originY + rise, puff.originZ + driftZ);
-      const scale = (1.0 + t * 2.4) * (1 - t * 0.45);
+      const scale = (2.4 + t * 5.6) * (1 - t * 0.45);
       this.dummy.scale.setScalar(Math.max(0.05, scale));
       this.dummy.rotation.set(t * 2, t * 3, 0);
       this.dummy.updateMatrix();

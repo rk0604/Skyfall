@@ -14,40 +14,54 @@ import {
 } from '../src/sim/world';
 
 function walledTerrain(): Terrain {
-  const w = 120;
-  const d = 120;
-  const heights = new Uint8Array(w * d).fill(3);
-  const losHeights = new Uint8Array(w * d).fill(3);
-  const biomes = new Uint8Array(w * d).fill(0);
-  // Build a massive solid mountain wall at z = 60 (height 35) across the map.
-  for (let x = 0; x < w; x++) {
-    for (let z = 56; z <= 64; z++) {
-      heights[z * w + x] = 35;
-      losHeights[z * w + x] = 35;
+  const w = 240;
+  const d = 240;
+  const cellSize = 2;
+  const gw = w / cellSize;
+  const gd = d / cellSize;
+  const heights = new Uint8Array(gw * gd).fill(6);
+  const losHeights = new Uint8Array(gw * gd).fill(6);
+  const biomes = new Uint8Array(gw * gd).fill(0);
+  // Massive solid mountain wall around z = 120 (cz = 56..64, height 70 m) across the map.
+  for (let cx = 0; cx < gw; cx++) {
+    for (let cz = 56; cz <= 64; cz++) {
+      heights[cz * gw + cx] = 70;
+      losHeights[cz * gw + cx] = 70;
     }
   }
-  return { width: w, depth: d, heights, losHeights, biomes, trees: [], rocks: [] };
+  return {
+    width: w,
+    depth: d,
+    cellSize,
+    gridWidth: gw,
+    gridDepth: gd,
+    heights,
+    losHeights,
+    biomes,
+    treeData: new Float32Array(0),
+    treeCount: 0,
+    rockData: new Float32Array(0),
+    rockCount: 0,
+  };
 }
 
 describe('6C evasive missiles, fuel, and interceptor terrain collision', () => {
   it('detects swept segment collisions with mountains so interceptors cannot phase through terrain', () => {
     const t = walledTerrain();
-    // Ray flying horizontally at y = 12 straight through the z = 56..64 mountain wall (height 35).
-    const hit = segmentHitsTerrain(t, vec3(60, 12, 80), vec3(60, 12, 40));
+    const hit = segmentHitsTerrain(t, vec3(120, 24, 160), vec3(120, 24, 80));
     expect(hit.hit).toBe(true);
-    expect(hit.point.z).toBeGreaterThanOrEqual(55);
-    expect(hit.point.z).toBeLessThanOrEqual(65);
+    expect(hit.point.z).toBeGreaterThanOrEqual(110);
+    expect(hit.point.z).toBeLessThanOrEqual(132);
 
-    // Ray high above the mountain at y = 42 clears cleanly.
-    const clear = segmentHitsTerrain(t, vec3(60, 42, 80), vec3(60, 42, 40));
+    const clear = segmentHitsTerrain(t, vec3(120, 84, 160), vec3(120, 84, 80));
     expect(clear.hit).toBe(false);
   });
 
   it('crashes an interceptor into a steep cliff when driven straight into terrain', () => {
     const t = walledTerrain();
     const w = createWorld(t);
-    placeUnit(w, 'radar', 60, 80, 'search');
-    placeUnit(w, 'launcher', 60, 70, 'short');
+    placeUnit(w, 'radar', 120, 175, 'search');
+    placeUnit(w, 'launcher', 120, 145, 'short');
     startWave(w);
 
     const icDef = w.units.find((u) => u.type === 'launcher')!.interceptorDef!;
@@ -58,15 +72,15 @@ describe('6C evasive missiles, fuel, and interceptor terrain collision', () => {
       launcherId: 2,
       targetMissileId: 1,
       status: 'flying',
-      pos: vec3(60, 10, 66),
-      prevPos: vec3(60, 10, 66),
+      pos: vec3(120, 20, 134),
+      prevPos: vec3(120, 20, 134),
       dir: vec3(0, 0, -1),
       speed: icDef.speed,
       age: 0,
       fuelRemaining: icDef.fuelSec,
-      lastKnownPos: vec3(60, 10, 40),
+      lastKnownPos: vec3(120, 20, 80),
       trackingTarget: false,
-      history: [vec3(60, 10, 66)],
+      history: [vec3(120, 20, 134)],
     });
 
     for (let i = 0; i < 30; i++) {
@@ -75,14 +89,14 @@ describe('6C evasive missiles, fuel, and interceptor terrain collision', () => {
     }
 
     expect(w.interceptors[0].status).toBe('crashed');
-    expect(w.interceptors[0].pos.z).toBeGreaterThan(56);
+    expect(w.interceptors[0].pos.z).toBeGreaterThan(112);
   });
 
   it('expires interceptors cleanly when limited fuel runs out', () => {
     const t = generateTerrain();
     const w = createWorld(t);
-    placeUnit(w, 'radar', 150, 204, 'search');
-    placeUnit(w, 'launcher', 144, 218, 'short');
+    placeUnit(w, 'radar', 520, 708, 'search');
+    placeUnit(w, 'launcher', 500, 756, 'short');
     startWave(w);
 
     const icDef = w.units.find((u) => u.type === 'launcher')!.interceptorDef!;
@@ -93,15 +107,15 @@ describe('6C evasive missiles, fuel, and interceptor terrain collision', () => {
       launcherId: 2,
       targetMissileId: 9999,
       status: 'flying',
-      pos: vec3(96, 40, 140),
-      prevPos: vec3(96, 40, 140),
+      pos: vec3(320, 120, 500),
+      prevPos: vec3(320, 120, 500),
       dir: vec3(0, 1, 0),
       speed: icDef.speed,
       age: 0,
       fuelRemaining: 0.25,
-      lastKnownPos: vec3(96, 300, 140),
+      lastKnownPos: vec3(320, 900, 500),
       trackingTarget: false,
-      history: [vec3(96, 40, 140)],
+      history: [vec3(320, 120, 500)],
     });
 
     for (let i = 0; i < 30; i++) {
@@ -116,11 +130,10 @@ describe('6C evasive missiles, fuel, and interceptor terrain collision', () => {
     const t = generateTerrain();
     const runTrial = () => {
       const w = createWorld(t);
-      // Place Search radars in mountain & jungle clearings + two Long-Range launchers.
-      placeUnit(w, 'radar', 88, 198, 'search');
-      placeUnit(w, 'radar', 150, 204, 'search');
-      placeUnit(w, 'launcher', 124, 214, 'long');
-      placeUnit(w, 'launcher', 166, 214, 'long');
+      placeUnit(w, 'radar', 306, 686, 'search');
+      placeUnit(w, 'radar', 520, 708, 'search');
+      placeUnit(w, 'launcher', 430, 742, 'long');
+      placeUnit(w, 'launcher', 576, 742, 'long');
       startWave(w);
 
       const evasiveDef = getThreatDef('evasive');
@@ -132,7 +145,7 @@ describe('6C evasive missiles, fuel, and interceptor terrain collision', () => {
       let sawDodgeRevealed = false;
       let speedAfterDodge = evasiveDef.speed;
 
-      for (let step = 0; step < 60 * 30 && w.phase === 'wave'; step++) {
+      for (let step = 0; step < 60 * 40 && w.phase === 'wave'; step++) {
         stepWorld(w, dt);
 
         if (targetId === null) {
@@ -153,8 +166,7 @@ describe('6C evasive missiles, fuel, and interceptor terrain collision', () => {
             sawDodge = true;
             speedAfterDodge = Math.min(speedAfterDodge, ev.speed);
           }
-          // Fire a staggered 2nd interceptor 0.6s after the 1st so it catches the target during dodge cooldown.
-          if (!firedSecond && ev.status === 'flying' && ev.tracked && w.time - firstShotTime >= 0.6) {
+          if (!firedSecond && ev.status === 'flying' && ev.tracked && w.time - firstShotTime >= 0.65) {
             const res2 = fireInterceptor(w, ev.id, 'long');
             if (res2.ok) firedSecond = true;
           }
@@ -179,7 +191,6 @@ describe('6C evasive missiles, fuel, and interceptor terrain collision', () => {
     expect(run1.sawDodge).toBe(true);
     expect(run1.speedAfterDodge).toBeLessThan(getThreatDef('evasive').speed);
     expect(run1.status).toBe('destroyed');
-    // Seeded determinism: identical dodge offsets across runs!
     expect(run1.dodgeOffsetX).toBeCloseTo(run2.dodgeOffsetX, 5);
     expect(run1.dodgeOffsetZ).toBeCloseTo(run2.dodgeOffsetZ, 5);
   });
@@ -187,9 +198,9 @@ describe('6C evasive missiles, fuel, and interceptor terrain collision', () => {
   it('supports returning to setup while keeping current layout and redoing wave', () => {
     const t = generateTerrain();
     const w = createWorld(t);
-    placeUnit(w, 'radar', 88, 198, 'fire-control', 0);
-    placeUnit(w, 'radar', 150, 204, 'fire-control', 0);
-    placeUnit(w, 'launcher', 132, 224, 'short');
+    placeUnit(w, 'radar', 306, 686, 'fire-control', 0);
+    placeUnit(w, 'radar', 520, 708, 'fire-control', 0);
+    placeUnit(w, 'launcher', 458, 778, 'short');
     const budgetAfterPlace = w.budget;
 
     startWave(w);

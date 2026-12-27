@@ -175,10 +175,10 @@ export class InterceptorView {
         const hi = Math.max(0, hist.length - 1 - s * 2);
         const p = s === 0 ? { x, y, z } : hist[hi];
         const frac = s / Math.max(1, samples - 1);
-        const size = (1.35 - frac * 0.85) * (ic.def.modelScale / 2.2);
+        const size = (2.8 - frac * 1.7) * (ic.def.modelScale / 4.8);
         this.dummy.position.set(p.x, p.y, p.z);
         this.dummy.rotation.set(frac * 2, frac * 3, 0);
-        this.dummy.scale.setScalar(Math.max(0.35, size));
+        this.dummy.scale.setScalar(Math.max(0.75, size));
         this.dummy.updateMatrix();
         this.plumeMesh.setMatrixAt(plumeIdx, this.dummy.matrix);
         this.tmpCol.setHex(ic.def.trailHeadHex).lerp(this.hotCore, Math.max(0, 1 - frac * 1.6));
@@ -232,9 +232,9 @@ export class InterceptorView {
       const easeOut = 1 - (1 - t) * (1 - t);
 
       if (t < 0.5 && flashCount < MAX_EXPLOSIONS) {
-        const maxFlash = ex.kind === 'city' ? 5.5 : ex.kind === 'intercept' ? 4.2 : 2.0;
-        const flashScale = (0.6 + maxFlash * Math.min(1, t * 2.4)) * (1 - t * 1.9);
-        if (flashScale > 0.05) {
+        const maxFlash = ex.kind === 'city' ? 14.0 : ex.kind === 'intercept' ? 10.5 : 5.0;
+        const flashScale = (1.6 + maxFlash * Math.min(1, t * 2.4)) * (1 - t * 1.9);
+        if (flashScale > 0.1) {
           this.dummy.position.set(ex.pos.x, ex.pos.y, ex.pos.z);
           this.dummy.rotation.set(0, 0, 0);
           this.dummy.scale.setScalar(flashScale);
@@ -248,14 +248,14 @@ export class InterceptorView {
       const template = DEBRIS_TEMPLATES[ex.id % DEBRIS_TEMPLATES.length];
       const palette = PALETTES[ex.kind];
       const count = ex.kind === 'dud' ? Math.floor(EX.particleCount / 2) : EX.particleCount;
-      const speedScale = ex.kind === 'city' ? 11 : ex.kind === 'intercept' ? 9.5 : 4.5;
-      const sizeMult = ex.kind === 'city' ? 1.2 : 0.95;
+      const speedScale = ex.kind === 'city' ? 28 : ex.kind === 'intercept' ? 23 : 11;
+      const sizeMult = ex.kind === 'city' ? 2.8 : 2.2;
 
       for (let i = 0; i < count && debrisCount < MAX_DEBRIS; i++) {
         const p = template[i];
         this.dummy.position.set(
           ex.pos.x + p.vx * speedScale * easeOut,
-          ex.pos.y + p.vy * speedScale * easeOut - 3.5 * t * t,
+          ex.pos.y + p.vy * speedScale * easeOut - 8.5 * t * t,
           ex.pos.z + p.vz * speedScale * easeOut,
         );
         this.dummy.rotation.set(p.rx * age, p.ry * age, p.rz * age);

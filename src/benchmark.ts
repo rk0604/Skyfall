@@ -3,6 +3,21 @@ import type { CameraRig } from './render/cameraRig';
 import type { PerfOverlay } from './render/perfOverlay';
 import { placeUnit, type SimWorld } from './sim/world';
 
+export interface ZoomTierStats {
+  readonly tier: 'zoomed-out' | 'mid' | 'zoomed-in';
+  readonly distanceM: number;
+  readonly frames: number;
+  readonly avgFps: number;
+  readonly minFps: number;
+  readonly avgFrameMs: number;
+  readonly avgWorkMs: number;
+  readonly avgSimMs: number;
+  readonly avgDrawCalls: number;
+  readonly maxDrawCalls: number;
+  readonly avgTriangles: number;
+  readonly maxTriangles: number;
+}
+
 export interface BenchmarkResult {
   readonly label: string;
   readonly gpu: string;
@@ -26,6 +41,7 @@ export interface BenchmarkResult {
   readonly geometriesEnd: number;
   readonly texturesEnd: number;
   readonly waveOutcome: string;
+  readonly zoomTiers: ZoomTierStats[];
   readonly resetMemoryCheck?: {
     resets: number;
     geometriesBefore: number;
@@ -46,9 +62,47 @@ export interface BenchmarkHooks {
   syncViews: () => void;
 }
 
+interface TierAccumulator {
+  tier: ZoomTierStats['tier'];
+  distanceM: number;
+  frameTimes: number[];
+  workTimes: number[];
+  simTimes: number[];
+  drawCalls: number[];
+  triangles: number[];
+}
+
+function summarizeTier(acc: TierAccumulator): ZoomTierStats {
+  const n = Math.max(1, acc.frameTimes.length);
+  const avgFrameMs = acc.frameTimes.reduce((a, b) => a + b, 0) / n;
+  const maxFrameMs = Math.max(0.01, ...acc.frameTimes);
+  const avgWorkMs = acc.workTimes.reduce((a, b) => a + b, 0) / n;
+  const avgSimMs = acc.simTimes.reduce((a, b) => a + b, 0) / n;
+  const avgDrawCalls = acc.drawCalls.reduce((a, b) => a + b, 0) / n;
+  const maxDrawCalls = Math.max(0, ...acc.drawCalls);
+  const avgTriangles = acc.triangles.reduce((a, b) => a + b, 0) / n;
+  const maxTriangles = Math.max(0, ...acc.triangles);
+  return {
+    tier: acc.tier,
+    distanceM: acc.distanceM,
+    frames: acc.frameTimes.length,
+    avgFps: Number((1000 / Math.max(0.01, avgFrameMs)).toFixed(1)),
+    minFps: Number((1000 / Math.max(0.01, maxFrameMs)).toFixed(1)),
+    avgFrameMs: Number(avgFrameMs.toFixed(2)),
+    avgWorkMs: Number(avgWorkMs.toFixed(2)),
+    avgSimMs: Number(avgSimMs.toFixed(3)),
+    avgDrawCalls: Number(avgDrawCalls.toFixed(1)),
+    maxDrawCalls,
+    avgTriangles: Math.round(avgTriangles),
+    maxTriangles,
+  };
+}
+
 /**
- * Repeatable full-wave benchmark: fixed seed, fixed unit placement, fixed
- * sweeping camera path, auto-fire wave to completion.
+ * Repeatable full-wave benchmark for the 1000x1000 m theatre:
+ *   - Default (`B` or `?bench=1`): exercises all 3 zoom levels during a full wave:
+ *       Zoomed Out (1280 m), Mid (640 m), and Zoomed In (240 m).
+ *   - `?bench=zoomout`: locks camera fully zoomed out (1280 m) for the entire wave.
  */
 export class BenchmarkRunner {
   active = false;
@@ -59,7 +113,10 @@ export class BenchmarkRunner {
   private simTimes: number[] = [];
   private drawCalls: number[] = [];
   private triangles: number[] = [];
+  private tierMap = new Map<ZoomTierStats['tier'], TierAccumulator>();
+  private currentTier: ZoomTierStats['tier'] = 'zoomed-out';
   private label = 'default';
+  private lockZoomOut = false;
   private onComplete?: (res: BenchmarkResult) => void;
 
   constructor(private readonly hooks: BenchmarkHooks) {}
@@ -67,6 +124,7 @@ export class BenchmarkRunner {
   start(label = 'bench', onComplete?: (res: BenchmarkResult) => void): void {
     const { world, overlay, fullRestart, beginWave } = this.hooks;
     this.label = label;
+    this.lockZoomOut = label === 'zoomout' || label === 'zoomed-out';
     this.onComplete = onComplete;
     this.active = true;
     this.elapsedReal = 0;
@@ -76,18 +134,55 @@ export class BenchmarkRunner {
     this.simTimes = [];
     this.drawCalls = [];
     this.triangles = [];
+    this.tierMap = new Map([
+      [
+        'zoomed-out',
+        {
+          tier: 'zoomed-out',
+          distanceM: 1280,
+          frameTimes: [],
+          workTimes: [],
+          simTimes: [],
+          drawCalls: [],
+          triangles: [],
+        },
+      ],
+      [
+        'mid',
+        {
+          tier: 'mid',
+          distanceM: 640,
+          frameTimes: [],
+          workTimes: [],
+          simTimes: [],
+          drawCalls: [],
+          triangles: [],
+        },
+      ],
+      [
+        'zoomed-in',
+        {
+          tier: 'zoomed-in',
+          distanceM: 240,
+          frameTimes: [],
+          workTimes: [],
+          simTimes: [],
+          drawCalls: [],
+          triangles: [],
+        },
+      ],
+    ]);
 
     fullRestart();
-    // Fixed deterministic tri-biome layout on the 288x288 map ($1,600 budget):
-    // Radars across Mountain foothills, Jungle clearing, and Coastal bluff + layered batteries.
-    placeUnit(world, 'radar', 88.5, 198.5, 'search'); // West Mountain overlook ($110)
-    placeUnit(world, 'radar', 162.5, 158.5, 'mobile'); // Central Jungle clearing ($60)
-    placeUnit(world, 'radar', 194.5, 198.5, 'fire-control', 0.35); // East Beach/Sea bluff ($100)
-    placeUnit(world, 'launcher', 110.5, 224.5, 'short'); // ($65)
-    placeUnit(world, 'launcher', 178.5, 224.5, 'short'); // ($65)
-    placeUnit(world, 'launcher', 124.5, 214.5, 'long'); // ($110)
-    placeUnit(world, 'launcher', 166.5, 214.5, 'long'); // ($110)
-    placeUnit(world, 'launcher', 144.5, 206.5, 'high'); // ($135)
+    // Fixed deterministic tri-biome layout on the 1000x1000 m map ($3,200 budget):
+    placeUnit(world, 'radar', 306, 686, 'search'); // West Mountain overlook ($220)
+    placeUnit(world, 'radar', 562, 548, 'mobile'); // Central Jungle clearing ($120)
+    placeUnit(world, 'radar', 674, 686, 'fire-control', 0.35); // East Coast bluff ($200)
+    placeUnit(world, 'launcher', 382, 778, 'short'); // ($130)
+    placeUnit(world, 'launcher', 618, 778, 'short'); // ($130)
+    placeUnit(world, 'launcher', 430, 742, 'long'); // ($220)
+    placeUnit(world, 'launcher', 576, 742, 'long'); // ($220)
+    placeUnit(world, 'launcher', 500, 714, 'high'); // ($270)
     world.autoFire = true;
     beginWave();
 
@@ -109,14 +204,26 @@ export class BenchmarkRunner {
     }
 
     const { renderer, world } = this.hooks;
+    const calls = renderer.info.render.calls;
+    const tris = renderer.info.render.triangles;
+
     this.frameTimes.push(rawFrameMs);
     this.workTimes.push(workMs);
     this.simTimes.push(simMs);
-    this.drawCalls.push(renderer.info.render.calls);
-    this.triangles.push(renderer.info.render.triangles);
+    this.drawCalls.push(calls);
+    this.triangles.push(tris);
 
-    // Finish once wave completes (won or lost) or after 22s safety cap.
-    if (world.phase !== 'wave' || this.elapsedReal >= 22) {
+    const acc = this.tierMap.get(this.currentTier);
+    if (acc) {
+      acc.frameTimes.push(rawFrameMs);
+      acc.workTimes.push(workMs);
+      acc.simTimes.push(simMs);
+      acc.drawCalls.push(calls);
+      acc.triangles.push(tris);
+    }
+
+    // Finish once wave completes or after 24s safety cap.
+    if (world.phase !== 'wave' || this.elapsedReal >= 24) {
       this.finish();
     }
   }
@@ -127,15 +234,14 @@ export class BenchmarkRunner {
 
     const cycle = () => {
       fullRestart();
-      placeUnit(world, 'radar', 150.5, 204.5, 'search');
-      placeUnit(world, 'launcher', 132.5, 224.5, 'long');
+      placeUnit(world, 'radar', 520, 708, 'search');
+      placeUnit(world, 'launcher', 458, 778, 'long');
       beginWave();
       syncViews();
       fullRestart();
       syncViews();
     };
 
-    // Warm up one cycle so pooled resources are allocated before measuring.
     cycle();
     const geometriesBefore = renderer.info.memory.geometries;
     const texturesBefore = renderer.info.memory.textures;
@@ -160,15 +266,47 @@ export class BenchmarkRunner {
   private applyCameraPath(t: number): void {
     const { rig, world } = this.hooks;
     const cx = world.terrain.width * 0.5;
-    const cz = world.terrain.depth * 0.55;
-    // Smooth figure-8 sweep + zoom in/out over the valley so frustum culling & fill rate are both exercised.
-    const yaw = Math.sin(t * 0.35) * 0.55;
-    const pitch = (48 + Math.sin(t * 0.5) * 14) * (Math.PI / 180);
-    const baseDist = Math.max(world.terrain.width, world.terrain.depth) * 1.05;
-    const dist = baseDist * (0.85 + 0.25 * Math.cos(t * 0.42));
-    const tx = cx + Math.sin(t * 0.28) * (world.terrain.width * 0.1);
-    const tz = cz + Math.cos(t * 0.28) * (world.terrain.depth * 0.08);
-    rig.setPose(yaw, pitch, dist, tx, tz);
+    const cz = world.terrain.depth * 0.52;
+
+    if (this.lockZoomOut) {
+      this.currentTier = 'zoomed-out';
+      const yaw = Math.sin(t * 0.25) * 0.35;
+      const pitch = 56 * (Math.PI / 180);
+      rig.setPose(yaw, pitch, 1280, cx, cz);
+      return;
+    }
+
+    // 3 distinct zoom segments across the wave:
+    //   0..10s: Fully Zoomed Out (1280 m) - whole 1000x1000 m theatre during heavy wave
+    //  10..17s: Mid Zoom (640 m) - regional sweep across valley/jungle/coast
+    //  17..24s: Zoomed In (240 m) - close-up detail over city & batteries (LOD0 + props + blobs)
+    if (t < 10) {
+      this.currentTier = 'zoomed-out';
+      const yaw = Math.sin(t * 0.28) * 0.35;
+      rig.setPose(yaw, 56 * (Math.PI / 180), 1280, cx, cz);
+    } else if (t < 17) {
+      this.currentTier = 'mid';
+      const s = t - 10;
+      const yaw = Math.sin(s * 0.4) * 0.45;
+      rig.setPose(
+        yaw,
+        50 * (Math.PI / 180),
+        640,
+        cx + Math.sin(s * 0.5) * 140,
+        cz + 110 + Math.cos(s * 0.5) * 90,
+      );
+    } else {
+      this.currentTier = 'zoomed-in';
+      const s = t - 17;
+      const yaw = Math.sin(s * 0.5) * 0.4;
+      rig.setPose(
+        yaw,
+        46 * (Math.PI / 180),
+        240,
+        500 + Math.sin(s * 0.6) * 80,
+        740 + Math.cos(s * 0.6) * 60,
+      );
+    }
   }
 
   private finish(): void {
@@ -189,6 +327,11 @@ export class BenchmarkRunner {
     const maxDrawCalls = Math.max(0, ...this.drawCalls);
     const avgTriangles = this.triangles.reduce((a, b) => a + b, 0) / n;
     const maxTriangles = Math.max(0, ...this.triangles);
+
+    const zoomTiers: ZoomTierStats[] = [];
+    for (const acc of this.tierMap.values()) {
+      if (acc.frameTimes.length > 0) zoomTiers.push(summarizeTier(acc));
+    }
 
     const waveOutcome = world.phase;
     const resetMemoryCheck = this.runResetMemoryCheck(10);
@@ -222,12 +365,20 @@ export class BenchmarkRunner {
       geometriesEnd: renderer.info.memory.geometries,
       texturesEnd: renderer.info.memory.textures,
       waveOutcome,
+      zoomTiers,
       resetMemoryCheck,
     };
 
+    const tierLines = zoomTiers
+      .map(
+        (z) =>
+          `${z.tier}(${z.distanceM}m): work ${z.avgWorkMs}ms sim ${z.avgSimMs}ms calls ${z.avgDrawCalls}/${z.maxDrawCalls} tris ${z.avgTriangles.toLocaleString()}/${z.maxTriangles.toLocaleString()} fps ${z.avgFps}/${z.minFps}`,
+      )
+      .join(' || ');
+
     (window as unknown as { __skyfallBenchResult?: BenchmarkResult }).__skyfallBenchResult = result;
     overlay.setBenchStatus(
-      `BENCH [${result.label}] (${gpu}): ${result.avgFps} FPS (min ${result.minFps}, 1% ${result.p1Fps}) | frame ${result.avgFrameMs}ms (p95 ${result.p95FrameMs}ms, work ${result.avgWorkMs}ms) | sim ${result.avgSimMs}ms | calls ${result.avgDrawCalls} (max ${result.maxDrawCalls}) | tris ${result.avgTriangles.toLocaleString()} (max ${result.maxTriangles.toLocaleString()}) | geo ${resetMemoryCheck.geometriesBefore}->${resetMemoryCheck.geometriesAfter} tex ${resetMemoryCheck.texturesBefore}->${resetMemoryCheck.texturesAfter} flat:${resetMemoryCheck.flat}`,
+      `BENCH [${result.label}] (${gpu}) ${result.viewport}: ${result.avgFps} FPS (min ${result.minFps}, 1% ${result.p1Fps}) | work ${result.avgWorkMs}ms | sim ${result.avgSimMs}ms | calls ${result.avgDrawCalls} (max ${result.maxDrawCalls}) | tris ${result.avgTriangles.toLocaleString()} (max ${result.maxTriangles.toLocaleString()}) | geo ${resetMemoryCheck.geometriesBefore}->${resetMemoryCheck.geometriesAfter} tex ${resetMemoryCheck.texturesBefore}->${resetMemoryCheck.texturesAfter} flat:${resetMemoryCheck.flat} | TIERS: ${tierLines}`,
     );
     console.info('[Skyfall Benchmark]', JSON.stringify(result));
     this.onComplete?.(result);

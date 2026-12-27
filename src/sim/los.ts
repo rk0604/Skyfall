@@ -46,7 +46,8 @@ export function hasRadarDetection(
 
 /**
  * Single shared line-of-sight test against the voxel heightmap terrain.
- * Uses exact 2D DDA grid traversal over terrain columns from `from` to `to`.
+ * Uses exact 2D DDA grid traversal over terrain columns (supporting any
+ * horizontal `cellSize`, e.g. 2 m blocks on the 1000x1000 m map).
  *
  * Returns `true` if `to` is within `maxRange` (when provided) and no terrain
  * column along the segment rises above the ray's altitude at that column.
@@ -57,52 +58,58 @@ export function hasLineOfSight(terrain: Terrain, from: Vec3, to: Vec3, maxRange?
   const dz = to.z - from.z;
   const horizLenSq = dx * dx + dz * dz;
 
-  // Check horizontal range so high-altitude ballistic missiles inside the ground
-  // radar footprint never pop out of the top of the dome at apogee.
+  // Check horizontal range in world meters so high-altitude ballistic missiles
+  // inside the radar footprint never pop out of the top of the dome at apogee.
   if (maxRange !== undefined && horizLenSq > maxRange * maxRange) {
     return false;
   }
 
+  const invCs = 1 / terrain.cellSize;
+  const fx = from.x * invCs;
+  const fz = from.z * invCs;
+  const tx = to.x * invCs;
+  const tz = to.z * invCs;
+
   // Degenerate or vertical ray: check column directly beneath if inside map.
   if (horizLenSq < 1e-10) {
-    const cx = Math.floor(from.x);
-    const cz = Math.floor(from.z);
+    const cx = Math.floor(fx);
+    const cz = Math.floor(fz);
     const h = losHeightAtCell(terrain, cx, cz);
     return Math.min(from.y, to.y) >= h;
   }
 
-  // 2D Amanatides & Woo DDA in (x, z), parameterized by t ∈ [0, 1].
-  let cx = Math.floor(from.x);
-  let cz = Math.floor(from.z);
-  const endCx = Math.floor(to.x);
-  const endCz = Math.floor(to.z);
+  // 2D Amanatides & Woo DDA in grid space (gx, gz), parameterized by t ∈ [0, 1].
+  const gx = tx - fx;
+  const gz = tz - fz;
 
-  const stepX = dx > 0 ? 1 : dx < 0 ? -1 : 0;
-  const stepZ = dz > 0 ? 1 : dz < 0 ? -1 : 0;
+  let cx = Math.floor(fx);
+  let cz = Math.floor(fz);
+  const endCx = Math.floor(tx);
+  const endCz = Math.floor(tz);
 
-  const tDeltaX = stepX !== 0 ? Math.abs(1 / dx) : Infinity;
-  const tDeltaZ = stepZ !== 0 ? Math.abs(1 / dz) : Infinity;
+  const stepX = gx > 0 ? 1 : gx < 0 ? -1 : 0;
+  const stepZ = gz > 0 ? 1 : gz < 0 ? -1 : 0;
+
+  const tDeltaX = stepX !== 0 ? Math.abs(1 / gx) : Infinity;
+  const tDeltaZ = stepZ !== 0 ? Math.abs(1 / gz) : Infinity;
 
   let tMaxX =
-    stepX > 0 ? (cx + 1 - from.x) / dx : stepX < 0 ? (cx - from.x) / dx : Infinity;
+    stepX > 0 ? (cx + 1 - fx) / gx : stepX < 0 ? (cx - fx) / gx : Infinity;
   let tMaxZ =
-    stepZ > 0 ? (cz + 1 - from.z) / dz : stepZ < 0 ? (cz - from.z) / dz : Infinity;
+    stepZ > 0 ? (cz + 1 - fz) / gz : stepZ < 0 ? (cz - fz) / gz : Infinity;
 
   let tEnter = 0;
   // Tiny epsilon so a radar resting on a column doesn't self-occlude due to float rounding.
   const eps = 1e-4;
-  const maxSteps = terrain.width + terrain.depth + 64;
+  const maxSteps = terrain.gridWidth + terrain.gridDepth + 64;
 
   for (let i = 0; i < maxSteps; i++) {
     const tExit = Math.min(1, tMaxX, tMaxZ);
 
-    // Check terrain height for the current column, skipping the very start cell
-    // at tEnter = 0 if the origin itself is above that column.
-    if (cx >= 0 && cz >= 0 && cx < terrain.width && cz < terrain.depth) {
+    if (cx >= 0 && cz >= 0 && cx < terrain.gridWidth && cz < terrain.gridDepth) {
       const colHeight = losHeightAtCell(terrain, cx, cz);
       const y0 = from.y + dy * tEnter;
       const y1 = from.y + dy * tExit;
-      // The lowest point of the ray inside this column must clear the column top.
       const minRayY = Math.min(y0, y1);
       if (colHeight > minRayY + eps) {
         return false;
@@ -121,7 +128,6 @@ export function hasLineOfSight(terrain: Terrain, from: Vec3, to: Vec3, maxRange?
       cz += stepZ;
       tMaxZ += tDeltaZ;
     } else {
-      // Exact corner crossing.
       cx += stepX;
       cz += stepZ;
       tMaxX += tDeltaX;

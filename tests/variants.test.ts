@@ -36,8 +36,8 @@ describe('6B data-driven variants', () => {
     const t = generateTerrain();
     const w = createWorld(t);
 
-    const r1 = placeUnit(w, 'radar', 88, 198, 'fire-control', -0.4);
-    const r2 = placeUnit(w, 'radar', 150, 204, 'fire-control', 0.4);
+    const r1 = placeUnit(w, 'radar', 306, 686, 'fire-control', -0.4);
+    const r2 = placeUnit(w, 'radar', 520, 708, 'fire-control', 0.4);
     expect(r1).not.toBeNull();
     expect(r2).not.toBeNull();
     expect(w.units.filter((u) => u.type === 'radar').length).toBe(2);
@@ -46,32 +46,30 @@ describe('6B data-driven variants', () => {
 
   it('enforces Fire Control narrow sector FOV', () => {
     const t = generateTerrain();
-    const origin = vec3(96, 15, 120);
-    // Facing north (0 rad), FOV 105° -> target due north is inside, target due south is outside.
-    expect(isWithinRadarSector(origin, vec3(96, 15, 80), 0, 105)).toBe(true);
-    expect(isWithinRadarSector(origin, vec3(96, 15, 160), 0, 105)).toBe(false);
-    expect(hasRadarDetection(t, origin, vec3(96, 15, 160), 90, 0, 105)).toBe(false);
+    const origin = vec3(500, 40, 700);
+    expect(isWithinRadarSector(origin, vec3(500, 40, 500), 0, 105)).toBe(true);
+    expect(isWithinRadarSector(origin, vec3(500, 40, 860), 0, 105)).toBe(false);
+    expect(hasRadarDetection(t, origin, vec3(500, 40, 860), 275, 0, 105)).toBe(false);
   });
 
   it('reveals decoy threats after sustained tracking and deals zero city damage', () => {
     const t = generateTerrain();
     const w = createWorld(t);
 
-    // Place radars + auto-fire launchers so the city stays standing while decoys enter coverage.
-    placeUnit(w, 'radar', 88, 198, 'search');
-    placeUnit(w, 'radar', 162, 158, 'mobile');
-    placeUnit(w, 'radar', 194, 198, 'fire-control', 0.35);
-    placeUnit(w, 'launcher', 110, 224, 'short');
-    placeUnit(w, 'launcher', 178, 224, 'short');
-    placeUnit(w, 'launcher', 124, 214, 'long');
-    placeUnit(w, 'launcher', 166, 214, 'long');
-    placeUnit(w, 'launcher', 144, 206, 'high');
+    placeUnit(w, 'radar', 306, 686, 'search');
+    placeUnit(w, 'radar', 562, 548, 'mobile');
+    placeUnit(w, 'radar', 674, 686, 'fire-control', 0.35);
+    placeUnit(w, 'launcher', 382, 778, 'short');
+    placeUnit(w, 'launcher', 618, 778, 'short');
+    placeUnit(w, 'launcher', 430, 742, 'long');
+    placeUnit(w, 'launcher', 576, 742, 'long');
+    placeUnit(w, 'launcher', 500, 714, 'high');
     w.autoFire = true;
     startWave(w);
 
     const dt = CONFIG.sim.fixedDt;
     let sawRevealedDecoy = false;
-    for (let i = 0; i < 60 * 50 && w.phase === 'wave'; i++) {
+    for (let i = 0; i < 60 * 60 && w.phase === 'wave'; i++) {
       stepWorld(w, dt);
       if (w.missiles.some((m) => m.def.isDecoy && m.revealedDecoy)) {
         sawRevealedDecoy = true;
@@ -80,7 +78,6 @@ describe('6B data-driven variants', () => {
     }
     expect(sawRevealedDecoy).toBe(true);
 
-    // Verify decoys have damage === 0 in data catalog.
     const decoys = w.missiles.filter((m) => m.def.isDecoy);
     expect(decoys.length).toBeGreaterThan(0);
     for (const d of decoys) expect(d.def.damage).toBe(0);
@@ -90,22 +87,21 @@ describe('6B data-driven variants', () => {
     const t = generateTerrain();
     const w = createWorld(t);
 
-    placeUnit(w, 'radar', 150, 204, 'search');
-    placeUnit(w, 'launcher', 132, 218, 'short');
-    placeUnit(w, 'launcher', 156, 218, 'high');
+    placeUnit(w, 'radar', 520, 708, 'search');
+    placeUnit(w, 'launcher', 458, 756, 'short');
+    placeUnit(w, 'launcher', 542, 756, 'high');
     startWave(w);
 
-    // Advance until a ballistic missile is flying high above short-range ceiling (> 27m) and tracked.
     const dt = CONFIG.sim.fixedDt;
     let highBallisticId: number | null = null;
-    for (let i = 0; i < 60 * 20; i++) {
+    for (let i = 0; i < 60 * 30; i++) {
       stepWorld(w, dt);
       const b = w.missiles.find(
         (m) =>
           m.status === 'flying' &&
           m.tracked &&
           m.threatId === 'ballistic' &&
-          m.reportedPos.y > getInterceptorDef('short').maxAltitude + 2,
+          m.reportedPos.y > getInterceptorDef('short').maxAltitude + 5,
       );
       if (b) {
         highBallisticId = b.id;

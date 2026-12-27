@@ -1,0 +1,248 @@
+import { CONFIG } from '../config';
+import type { Terrain } from '../sim/terrain';
+import type { SimWorld } from '../sim/world';
+import type { CameraRig } from './cameraRig';
+
+const MAP_PX = 188;
+
+/**
+ * Interactive tactical minimap (bottom-right) with click/drag-to-jump camera
+ * control. Pre-bakes terrain and coverage into offscreen canvases so per-frame
+ * updates cost < 0.05 ms with zero allocations.
+ */
+export class MinimapView {
+  readonly container: HTMLDivElement;
+  private readonly canvas: HTMLCanvasElement;
+  private readonly ctx: CanvasRenderingContext2D;
+  private readonly terrainCanvas: HTMLCanvasElement;
+  private readonly coverageCanvas: HTMLCanvasElement;
+  private readonly covCtx: CanvasRenderingContext2D;
+  private hasCoverage = false;
+  private dragging = false;
+  private terrain: Terrain;
+  private lastDrawMs = 0;
+  private readonly viewportQuad = [
+    { x: 0, z: 0 },
+    { x: 0, z: 0 },
+    { x: 0, z: 0 },
+    { x: 0, z: 0 },
+  ];
+
+  constructor(
+    terrain: Terrain,
+    colorRgba: Uint8Array,
+    private readonly onJump: (worldX: number, worldZ: number) => void,
+  ) {
+    this.terrain = terrain;
+
+    this.container = document.createElement('div');
+    this.container.className = 'minimap-wrap';
+    this.container.innerHTML = `<div class="minimap-header"><span>MAP 1000×1000 m</span><span class="minimap-sub">Click to jump</span></div>`;
+
+    this.canvas = document.createElement('canvas');
+    this.canvas.width = MAP_PX;
+    this.canvas.height = MAP_PX;
+    this.canvas.className = 'minimap-canvas';
+    this.container.appendChild(this.canvas);
+    this.ctx = this.canvas.getContext('2d')!;
+
+    this.terrainCanvas = document.createElement('canvas');
+    this.coverageCanvas = document.createElement('canvas');
+    this.covCtx = this.coverageCanvas.getContext('2d')!;
+
+    this.setTerrain(terrain, colorRgba);
+
+    this.canvas.addEventListener('pointerdown', this.onPointerDown);
+    this.canvas.addEventListener('pointermove', this.onPointerMove);
+    this.canvas.addEventListener('pointerup', this.onPointerUp);
+    this.canvas.addEventListener('pointercancel', this.onPointerUp);
+    this.container.addEventListener('wheel', (e) => e.stopPropagation(), { passive: true });
+    document.body.appendChild(this.container);
+  }
+
+  /** Re-bake the static terrain minimap bitmap (only called on load or New Map). */
+  setTerrain(terrain: Terrain, colorRgba: Uint8Array): void {
+    this.terrain = terrain;
+    const gw = terrain.gridWidth;
+    const gd = terrain.gridDepth;
+
+    this.terrainCanvas.width = gw;
+    this.terrainCanvas.height = gd;
+    const tCtx = this.terrainCanvas.getContext('2d')!;
+    const img = tCtx.createImageData(gw, gd);
+    const dst = img.data;
+    const total = gw * gd;
+
+    for (let i = 0; i < total; i++) {
+      const o = i * 4;
+      // Modulate RGB gently by baked AO/sun-shadow alpha so mountains read clearly on minimap.
+      const light = 0.35 + 0.65 * (colorRgba[o + 3] / 255);
+      dst[o] = Math.min(255, Math.round(colorRgba[o] * light));
+      dst[o + 1] = Math.min(255, Math.round(colorRgba[o + 1] * light));
+      dst[o + 2] = Math.min(255, Math.round(colorRgba[o + 2] * light));
+      dst[o + 3] = 255;
+    }
+    tCtx.putImageData(img, 0, 0);
+
+    this.coverageCanvas.width = gw;
+    this.coverageCanvas.height = gd;
+    this.hasCoverage = false;
+    this.lastDrawMs = 0;
+  }
+
+  /** Re-bake coverage overlay bitmap (only called when radars change). */
+  updateCoverage(mask: Uint8Array | null): void {
+    if (!mask) {
+      this.hasCoverage = false;
+      return;
+    }
+    const gw = this.terrain.gridWidth;
+    const gd = this.terrain.gridDepth;
+    const img = this.covCtx.createImageData(gw, gd);
+    const dst = img.data;
+    const n = Math.min(mask.length, gw * gd);
+    for (let i = 0; i < n; i++) {
+      const v = mask[i];
+      const o = i * 4;
+      if (v > 200) {
+        dst[o] = 56;
+        dst[o + 1] = 189;
+        dst[o + 2] = 248;
+        dst[o + 3] = 72;
+      } else if (v > 64) {
+        dst[o] = 245;
+        dst[o + 1] = 158;
+        dst[o + 2] = 11;
+        dst[o + 3] = 76;
+      } else {
+        dst[o] = 6;
+        dst[o + 1] = 10;
+        dst[o + 2] = 18;
+        dst[o + 3] = 64;
+      }
+    }
+    this.covCtx.putImageData(img, 0, 0);
+    this.hasCoverage = true;
+    this.lastDrawMs = 0;
+  }
+
+  update(world: SimWorld, rig: CameraRig, nowMs: number): void {
+    // Throttle minimap repaint to ~20 Hz to keep frame budget razor-thin.
+    if (nowMs - this.lastDrawMs < 50) return;
+    this.lastDrawMs = nowMs;
+
+    const ctx = this.ctx;
+    const sx = MAP_PX / this.terrain.width;
+    const sz = MAP_PX / this.terrain.depth;
+
+    ctx.drawImage(this.terrainCanvas, 0, 0, MAP_PX, MAP_PX);
+    if (this.hasCoverage) {
+      ctx.drawImage(this.coverageCanvas, 0, 0, MAP_PX, MAP_PX);
+    }
+
+    // City marker
+    const cx = CONFIG.city.x * sx;
+    const cz = CONFIG.city.z * sz;
+    ctx.fillStyle = '#facc15';
+    ctx.strokeStyle = '#1e293b';
+    ctx.lineWidth = 1.5;
+    ctx.fillRect(cx - 4, cz - 4, 8, 8);
+    ctx.strokeRect(cx - 4, cz - 4, 8, 8);
+
+    // Placed radars & launchers
+    for (const u of world.units) {
+      const ux = u.pos.x * sx;
+      const uz = u.pos.z * sz;
+      if (u.type === 'radar') {
+        ctx.strokeStyle = 'rgba(56, 189, 248, 0.32)';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.arc(ux, uz, u.range * sx, 0, Math.PI * 2);
+        ctx.stroke();
+
+        ctx.fillStyle = '#38bdf8';
+        ctx.beginPath();
+        ctx.arc(ux, uz, 3, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        ctx.fillStyle =
+          u.ammo === 0
+            ? '#64748b'
+            : u.variantId === 'short'
+              ? '#4ade80'
+              : u.variantId === 'high'
+                ? '#c084fc'
+                : '#38bdf8';
+        ctx.beginPath();
+        ctx.moveTo(ux, uz - 3.5);
+        ctx.lineTo(ux + 3, uz + 2.5);
+        ctx.lineTo(ux - 3, uz + 2.5);
+        ctx.closePath();
+        ctx.fill();
+      }
+    }
+
+    // Active tracked threats
+    for (const m of world.missiles) {
+      if (m.status !== 'flying' || !m.tracked) continue;
+      const mx = m.reportedPos.x * sx;
+      const mz = m.reportedPos.z * sz;
+      ctx.fillStyle = m.revealedDecoy ? '#9ca3af' : m.def.maxDodges > 0 ? '#f97316' : '#ff4d4f';
+      ctx.beginPath();
+      ctx.arc(mx, mz, 2.7, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Flying interceptors
+    ctx.fillStyle = '#e0f2fe';
+    for (const ic of world.interceptors) {
+      if (ic.status !== 'flying') continue;
+      ctx.fillRect(ic.pos.x * sx - 1.5, ic.pos.z * sz - 1.5, 3, 3);
+    }
+
+    // Camera viewport ground frustum outline
+    rig.getViewportGroundQuad(this.viewportQuad);
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
+    ctx.lineWidth = 1.25;
+    ctx.beginPath();
+    ctx.moveTo(this.viewportQuad[0].x * sx, this.viewportQuad[0].z * sz);
+    for (let i = 1; i < 4; i++) {
+      ctx.lineTo(this.viewportQuad[i].x * sx, this.viewportQuad[i].z * sz);
+    }
+    ctx.closePath();
+    ctx.stroke();
+  }
+
+  private jumpFromEvent(e: PointerEvent): void {
+    const rect = this.canvas.getBoundingClientRect();
+    const u = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
+    const v = Math.min(1, Math.max(0, (e.clientY - rect.top) / rect.height));
+    this.onJump(u * this.terrain.width, v * this.terrain.depth);
+  }
+
+  private onPointerDown = (e: PointerEvent): void => {
+    e.stopPropagation();
+    if (e.button !== 0) return;
+    this.dragging = true;
+    this.canvas.setPointerCapture(e.pointerId);
+    this.jumpFromEvent(e);
+  };
+
+  private onPointerMove = (e: PointerEvent): void => {
+    e.stopPropagation();
+    if (!this.dragging) return;
+    this.jumpFromEvent(e);
+  };
+
+  private onPointerUp = (e: PointerEvent): void => {
+    e.stopPropagation();
+    this.dragging = false;
+    if (this.canvas.hasPointerCapture(e.pointerId)) {
+      this.canvas.releasePointerCapture(e.pointerId);
+    }
+  };
+
+  dispose(): void {
+    this.container.remove();
+  }
+}
