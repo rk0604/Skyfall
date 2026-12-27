@@ -27,9 +27,12 @@ Designed to work with a trackpad or a mouse.
 | W A S D / arrow keys | Pan |
 | Q / E | Rotate |
 | R / F | Tilt |
-| Space | Pause / resume |
+| 1 / 2 | Select Radar or Launcher (setup) |
+| Click (without dragging) | Place unit (setup) |
+| Z | Undo last placement (setup) |
+| Space | Pause / resume (during wave) |
 | Hold Shift | Slow motion |
-| Enter | Replay wave (Milestone 2 preview) |
+| Enter | Start wave / reset setup |
 
 ## Project layout
 

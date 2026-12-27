@@ -89,7 +89,7 @@ export const CONFIG = {
     /** Radians of yaw/pitch per pixel of right-drag. */
     dragRotateSpeed: 0.006,
     /** Pixels the pointer may move before a press counts as a drag, not a click. */
-    clickDragThreshold: 6,
+    clickDragThreshold: 3,
     /** Zoom sensitivity for mouse wheel / two-finger vertical scroll (per pixel of deltaY). */
     wheelZoomSpeed: 0.0015,
     /** Zoom sensitivity for trackpad pinch (ctrl+wheel). */
@@ -101,7 +101,7 @@ export const CONFIG = {
     /** Keyboard pan speed as a fraction of camera distance per second. */
     keyPanSpeed: 0.8,
     /** Higher = snappier camera smoothing. */
-    damping: 12,
+    damping: 18,
     /** How far the orbit target may be panned beyond the map edge. */
     panMargin: 10,
   },
@@ -125,9 +125,9 @@ export const CONFIG = {
 
   missiles: {
     count: 6,
-    /** Cruise speed in voxels per second. */
+    /** Base cruise speed in voxels per second (individual profiles scale around this). */
     speed: 22,
-    /** Cruise altitude (world y) — low enough for ridge & valley hills to hide them. */
+    /** Base cruise altitude (world y) — low enough for ridge & valley hills to hide them. */
     flightAltitude: 13,
     /** Hit sphere radius for swept collision checks. */
     hitRadius: 2.2,
@@ -144,6 +144,36 @@ export const CONFIG = {
     modelScale: 1.6,
     /** Number of sampled points in each missile's exhaust trail. */
     trailPoints: 28,
+  },
+
+  economy: {
+    startingBudget: 350,
+    /** Minimum horizontal spacing between placed units. */
+    minUnitSpacing: 7,
+    /** Extra clearance around the city plateau where units cannot be placed. */
+    cityNoBuildPadding: 4,
+  },
+
+  radar: {
+    cost: 75,
+    /** Detection radius in voxels. */
+    range: 78,
+    /** Height of the radar dish above the terrain column it sits on. */
+    dishHeight: 5.5,
+    /** Visual scale of the voxel radar model. */
+    modelScale: 1.4,
+    /** Dish rotation speed in radians/sec. */
+    spinSpeed: 1.8,
+  },
+
+  launcher: {
+    cost: 100,
+    /** Engagement radius in voxels. */
+    range: 84,
+    /** Interceptors carried by each placed launcher. */
+    ammoPerLauncher: 4,
+    /** Visual scale of the voxel launcher model. */
+    modelScale: 1.4,
   },
 } as const;
 

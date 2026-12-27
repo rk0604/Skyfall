@@ -9,6 +9,8 @@ export interface CameraRigOptions {
   bounds: { width: number; depth: number };
   /** Called for a left click/tap that didn't turn into a drag. */
   onClick?: (clientX: number, clientY: number) => void;
+  /** Called whenever the pointer moves while not dragging the camera. */
+  onHover?: (clientX: number, clientY: number) => void;
 }
 
 /**
@@ -159,10 +161,15 @@ export class CameraRig {
   private readonly curPt = new THREE.Vector3();
 
   private onPointerMove = (e: PointerEvent): void => {
-    if (this.mode === 'none' || e.pointerId !== this.pointerId) return;
+    if (this.mode === 'none') {
+      this.opts.onHover?.(e.clientX, e.clientY);
+      return;
+    }
+    if (e.pointerId !== this.pointerId) return;
     if (!this.movedBeyondThreshold) {
       if (Math.hypot(e.clientX - this.downX, e.clientY - this.downY) < C.clickDragThreshold) return;
       this.movedBeyondThreshold = true;
+      this.dom.style.cursor = 'grabbing';
     }
     if (this.mode === 'pan') {
       // Keep the ground point under the cursor fixed ("grab the map").
@@ -182,6 +189,7 @@ export class CameraRig {
     const wasClick = this.mode === 'pan' && !this.movedBeyondThreshold && e.type === 'pointerup';
     this.mode = 'none';
     this.pointerId = -1;
+    this.dom.style.cursor = '';
     if (this.dom.hasPointerCapture(e.pointerId)) this.dom.releasePointerCapture(e.pointerId);
     if (wasClick) this.opts.onClick?.(e.clientX, e.clientY);
   };

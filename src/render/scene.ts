@@ -6,8 +6,13 @@ import { buildCityModel } from './voxelModels';
 
 const R = CONFIG.render;
 
+export interface BuiltScene {
+  scene: THREE.Scene;
+  terrainMesh: THREE.InstancedMesh;
+}
+
 /** Static scene: lights, sky, terrain and city. */
-export function buildScene(terrain: Terrain): THREE.Scene {
+export function buildScene(terrain: Terrain): BuiltScene {
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(R.skyColor);
   scene.fog = new THREE.Fog(R.skyColor, R.fogNear, R.fogFar);
@@ -34,7 +39,8 @@ export function buildScene(terrain: Terrain): THREE.Scene {
   sun.shadow.normalBias = 0.02;
   scene.add(sun, sun.target);
 
-  scene.add(buildTerrainMesh(terrain));
+  const terrainMesh = buildTerrainMesh(terrain);
+  scene.add(terrainMesh);
 
   // Dark ground plane beyond the map edges so the level doesn't float.
   const ground = new THREE.Mesh(
@@ -51,5 +57,5 @@ export function buildScene(terrain: Terrain): THREE.Scene {
   city.scale.setScalar(CONFIG.city.modelScale);
   scene.add(city);
 
-  return scene;
+  return { scene, terrainMesh };
 }

@@ -36,11 +36,93 @@ body {
   position: fixed;
   left: 12px;
   top: 12px;
-  padding: 6px 10px;
+  padding: 7px 12px;
   border-radius: 6px;
-  background: rgba(16, 21, 31, 0.72);
+  background: rgba(16, 21, 31, 0.78);
   border: 1px solid rgba(255, 255, 255, 0.14);
   font-size: 13px;
   font-variant-numeric: tabular-nums;
   pointer-events: none;
+}
+
+.setup-bar {
+  position: fixed;
+  left: 50%;
+  bottom: 36px;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: rgba(16, 21, 31, 0.86);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  backdrop-filter: blur(6px);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+}
+
+.budget-pill {
+  padding: 6px 10px;
+  border-radius: 6px;
+  background: rgba(56, 189, 248, 0.16);
+  color: #bae6fd;
+  font-weight: 600;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  margin-right: 4px;
+}
+
+.tool-btn,
+.start-btn,
+.reset-btn {
+  appearance: none;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 6px;
+  padding: 7px 12px;
+  font-size: 13px;
+  font-weight: 500;
+  color: #e8eef7;
+  background: rgba(255, 255, 255, 0.08);
+  cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease;
+}
+
+.tool-btn:hover:not(:disabled),
+.reset-btn:hover {
+  background: rgba(255, 255, 255, 0.16);
+}
+
+.tool-btn.active {
+  background: rgba(56, 189, 248, 0.28);
+  border-color: #38bdf8;
+  color: #ffffff;
+}
+
+.tool-btn.secondary {
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.start-btn {
+  background: #22c55e;
+  border-color: #4ade80;
+  color: #062814;
+  font-weight: 700;
+  margin-left: 4px;
+}
+
+.start-btn:hover:not(:disabled) {
+  background: #4ade80;
+}
+
+.tool-btn:disabled,
+.start-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.reset-btn {
+  position: fixed;
+  right: 12px;
+  top: 12px;
+  background: rgba(16, 21, 31, 0.78);
 }

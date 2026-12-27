@@ -139,3 +139,86 @@ export function buildMissileModel(): THREE.Group {
   group.name = 'missile';
   return group;
 }
+
+/**
+ * Original voxel radar tower with a rotating parabolic dish child (`userData.dish`).
+ * Origin is at the ground base.
+ */
+export function buildRadarModel(): THREE.Group {
+  const group = new THREE.Group();
+
+  // Base + tower mast
+  const base = new VoxelBuilder();
+  base.box(0, 0.25, 0, 2.4, 0.5, 2.4, 0x5c6670); // concrete pad
+  base.box(0, 0.85, 0, 1.5, 0.7, 1.5, 0x77838f); // equipment housing
+  base.box(0, 2.0, 0, 0.75, 1.8, 0.75, 0x9aa5b1); // mast
+  base.box(0, 3.05, 0, 1.0, 0.35, 1.0, 0x3b444f); // rotator collar
+  group.add(base.mesh());
+
+  // Rotating dish assembly
+  const dish = new THREE.Group();
+  dish.position.set(0, 3.6, 0);
+  const d = new VoxelBuilder();
+  const metal = 0xdbe4ee;
+  const dark = 0x3d4856;
+  const accent = 0x38bdf8;
+
+  // Dish backing + stepped parabolic wings
+  d.box(0, 0, -0.15, 0.9, 1.1, 0.25, dark);
+  d.box(0, 0, 0.05, 1.0, 1.2, 0.2, metal);
+  d.box(-0.7, 0, 0.25, 0.5, 1.05, 0.2, metal);
+  d.box(0.7, 0, 0.25, 0.5, 1.05, 0.2, metal);
+  d.box(-1.1, 0, 0.5, 0.35, 0.85, 0.2, accent);
+  d.box(1.1, 0, 0.5, 0.35, 0.85, 0.2, accent);
+  // Feed horn
+  d.box(0, 0, 0.55, 0.18, 0.18, 0.75, dark);
+  d.box(0, 0, 0.95, 0.32, 0.32, 0.24, accent);
+
+  dish.add(d.mesh());
+  group.add(dish);
+  group.userData.dish = dish;
+  group.name = 'radar';
+  return group;
+}
+
+/**
+ * Original voxel SAM interceptor launcher battery.
+ * Origin is at the ground base.
+ */
+export function buildLauncherModel(): THREE.Group {
+  const group = new THREE.Group();
+  const b = new VoxelBuilder();
+  const pad = 0x4f5b66;
+  const hull = 0x4b5d4e;
+  const trim = 0x333f36;
+  const tube = 0xe2e8f0;
+  const cap = 0x4ade80;
+
+  // Heavy octagonal-style base pad + chassis
+  b.box(0, 0.25, 0, 2.8, 0.5, 2.8, pad);
+  b.box(0, 0.8, 0, 2.0, 0.65, 2.2, hull);
+  b.box(0, 1.25, 0, 1.3, 0.35, 1.3, trim);
+  group.add(b.mesh());
+
+  // Angled quad missile pod
+  const pod = new THREE.Group();
+  pod.position.set(0, 1.85, 0);
+  pod.rotation.x = -Math.PI / 5; // tilted skyward towards north (-Z)
+  const p = new VoxelBuilder();
+  p.box(0, 0, 0, 1.7, 0.95, 1.9, trim);
+  const offsets: [number, number][] = [
+    [-0.42, 0.22],
+    [0.42, 0.22],
+    [-0.42, -0.22],
+    [0.42, -0.22],
+  ];
+  for (const [ox, oy] of offsets) {
+    p.box(ox, oy, 0, 0.38, 0.38, 2.2, tube);
+    p.box(ox, oy, -1.12, 0.34, 0.34, 0.14, cap);
+  }
+  pod.add(p.mesh());
+  group.add(pod);
+
+  group.name = 'launcher';
+  return group;
+}

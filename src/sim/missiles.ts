@@ -1,8 +1,24 @@
 import { CONFIG } from '../config';
 import { mulberry32 } from './rng';
+import { heightAt, type Terrain } from './terrain';
 import { cloneVec3, distVec3, lerpVec3, normalizeVec3, subVec3, vec3, type Vec3 } from './vec3';
 
 export type MissileStatus = 'pending' | 'flying' | 'impacted' | 'destroyed';
+export type MissileKind = 'cruise' | 'boost-glide' | 'aeroballistic';
+
+export interface MissileProfile {
+  readonly kind: MissileKind;
+  readonly speedMult: number;
+  readonly baseAlt: number;
+  readonly verticalAmp: number;
+  readonly verticalCycles: number;
+  readonly verticalPhase: number;
+  /** Extra mid-flight arch height (for aeroballistic / high-skip paths). */
+  readonly arcPeak: number;
+  /** Horizontal S-weave amplitude perpendicular to the path. */
+  readonly lateralAmp: number;
+  readonly lateralCycles: number;
+}
 
 export interface MissileRoute {
   /** Arc-length sampled points along the smooth 3D path. */
@@ -15,6 +31,7 @@ export interface MissileRoute {
 export interface Missile {
   readonly id: number;
   readonly routeIndex: number;
+  readonly kind: MissileKind;
   readonly spawnTime: number;
   readonly route: MissileRoute;
   status: MissileStatus;
@@ -23,7 +40,7 @@ export interface Missile {
   prevPos: Vec3;
   dir: Vec3;
   speed: number;
-  /** Whether a radar currently has line of sight (wired in Milestone 3; true in M2). */
+  /** True when at least one radar has line of sight to this missile. */
   tracked: boolean;
 }
 
@@ -94,6 +111,82 @@ const ROUTE_WAYPOINTS_2D: [number, number][][] = [
   ],
 ];
 
+/** Varied speed, altitude, and vertical/horizontal weave profiles per route. */
+const ROUTE_PROFILES: MissileProfile[] = [
+  // 0: Fast terrain-hugging hypersonic cruise
+  {
+    kind: 'cruise',
+    speedMult: 1.18,
+    baseAlt: 11.5,
+    verticalAmp: 2.2,
+    verticalCycles: 3.5,
+    verticalPhase: 0.4,
+    arcPeak: 0,
+    lateralAmp: 2.4,
+    lateralCycles: 3.0,
+  },
+  // 1: Boost-glide skip-weaver (dramatic vertical & horizontal swoops)
+  {
+    kind: 'boost-glide',
+    speedMult: 1.26,
+    baseAlt: 14.0,
+    verticalAmp: 4.5,
+    verticalCycles: 3.0,
+    verticalPhase: 1.2,
+    arcPeak: 2.0,
+    lateralAmp: 3.2,
+    lateralCycles: 2.5,
+  },
+  // 2: Aeroballistic medium arch (slower, arcs higher then dives steeply)
+  {
+    kind: 'aeroballistic',
+    speedMult: 0.86,
+    baseAlt: 13.5,
+    verticalAmp: 1.6,
+    verticalCycles: 2.0,
+    verticalPhase: 0.0,
+    arcPeak: 8.5,
+    lateralAmp: 1.8,
+    lateralCycles: 2.0,
+  },
+  // 3: Low weaving cruise through east valley
+  {
+    kind: 'cruise',
+    speedMult: 1.05,
+    baseAlt: 12.0,
+    verticalAmp: 2.5,
+    verticalCycles: 4.0,
+    verticalPhase: 2.1,
+    arcPeak: 0,
+    lateralAmp: 2.6,
+    lateralCycles: 3.5,
+  },
+  // 4: High-speed boost-glide flanker
+  {
+    kind: 'boost-glide',
+    speedMult: 1.22,
+    baseAlt: 13.5,
+    verticalAmp: 4.0,
+    verticalCycles: 3.2,
+    verticalPhase: 0.7,
+    arcPeak: 2.5,
+    lateralAmp: 3.0,
+    lateralCycles: 2.8,
+  },
+  // 5: Slower sneaky low-rider weaving across valley
+  {
+    kind: 'cruise',
+    speedMult: 0.92,
+    baseAlt: 11.0,
+    verticalAmp: 2.0,
+    verticalCycles: 3.8,
+    verticalPhase: 1.7,
+    arcPeak: 0,
+    lateralAmp: 2.2,
+    lateralCycles: 3.0,
+  },
+];
+
 /** Catmull-Rom interpolation for one scalar coordinate. */
 function catmullRom(p0: number, p1: number, p2: number, p3: number, t: number): number {
   const t2 = t * t;
@@ -107,15 +200,18 @@ function catmullRom(p0: number, p1: number, p2: number, p3: number, t: number): 
   );
 }
 
-/** Build a smooth, arc-length indexed 3D route from 2D control waypoints. */
-export function buildRoute(waypoints2D: [number, number][]): MissileRoute {
-  const cruiseY = CONFIG.missiles.flightAltitude;
+/** Build a smooth, arc-length indexed 3D route with vertical & horizontal weaving. */
+export function buildRoute(
+  waypoints2D: [number, number][],
+  profile: MissileProfile,
+  terrain?: Terrain,
+): MissileRoute {
   const diveDist = CONFIG.missiles.diveStartDistance;
   const targetY = CONFIG.missiles.targetY;
   const city = CONFIG.city;
 
-  const samplesPerSegment = 16;
-  const points: Vec3[] = [];
+  const samplesPerSegment = 18;
+  const base2D: { x: number; z: number }[] = [];
   const n = waypoints2D.length;
 
   for (let i = 0; i < n - 1; i++) {
@@ -123,25 +219,97 @@ export function buildRoute(waypoints2D: [number, number][]): MissileRoute {
     const p1 = waypoints2D[i];
     const p2 = waypoints2D[i + 1];
     const p3 = waypoints2D[Math.min(n - 1, i + 2)];
-    const steps = i === n - 2 ? samplesPerSegment : samplesPerSegment;
-    for (let s = 0; s < steps; s++) {
-      const t = s / steps;
-      const x = catmullRom(p0[0], p1[0], p2[0], p3[0], t);
-      const z = catmullRom(p0[1], p1[1], p2[1], p3[1], t);
-      points.push(vec3(x, cruiseY, z));
+    for (let s = 0; s < samplesPerSegment; s++) {
+      const t = s / samplesPerSegment;
+      base2D.push({
+        x: catmullRom(p0[0], p1[0], p2[0], p3[0], t),
+        z: catmullRom(p0[1], p1[1], p2[1], p3[1], t),
+      });
     }
   }
   const last = waypoints2D[n - 1];
-  points.push(vec3(last[0], targetY, last[1]));
+  base2D.push({ x: last[0], z: last[1] });
 
-  // Smooth terminal dive into the city.
-  for (let i = 0; i < points.length; i++) {
-    const p = points[i];
-    const dCity = Math.hypot(p.x - city.x, p.z - city.z);
+  const totalSamples = base2D.length;
+  const points: Vec3[] = [];
+
+  for (let i = 0; i < totalSamples; i++) {
+    const u = i / (totalSamples - 1); // 0 at spawn, 1 at city
+    const cur = base2D[i];
+    const prev = base2D[Math.max(0, i - 1)];
+    const next = base2D[Math.min(totalSamples - 1, i + 1)];
+    const tx = next.x - prev.x;
+    const tz = next.z - prev.z;
+    const tLen = Math.hypot(tx, tz) || 1;
+    // Perpendicular unit vector in XZ plane.
+    const nx = -tz / tLen;
+    const nz = tx / tLen;
+
+    // Fade horizontal weave to zero at spawn, inside the narrow ridge pass (z≈52), and near city.
+    const endFade = Math.sin(u * Math.PI);
+    const passDist = Math.abs(cur.z - CONFIG.terrain.ridge.centerZ);
+    const passFade = Math.min(1, Math.max(0.15, (passDist - 4) / 14));
+    const latOffset =
+      Math.sin(u * Math.PI * 2 * profile.lateralCycles + profile.verticalPhase) *
+      profile.lateralAmp *
+      endFade *
+      passFade;
+
+    const x = cur.x + nx * latOffset;
+    const z = cur.z + nz * latOffset;
+
+    // Vertical profile: base altitude + smooth arch + vertical weave.
+    const arch = Math.sin(u * Math.PI) * profile.arcPeak;
+    const wave =
+      Math.sin(u * Math.PI * 2 * profile.verticalCycles + profile.verticalPhase) *
+      profile.verticalAmp *
+      Math.min(1, u * 4) *
+      Math.min(1, (1 - u) * 5);
+    let y = profile.baseAlt + arch + wave;
+
+    // Smooth terminal dive into the city.
+    const dCity = Math.hypot(x - city.x, z - city.z);
     if (dCity < diveDist) {
       const k = 1 - dCity / diveDist;
-      // Ease-in quadratic dive so the missile stays low-flat until close to the city.
-      p.y = cruiseY + (targetY - cruiseY) * k * k;
+      y = y + (targetY - y) * k * k;
+    }
+
+    // Terrain-following clearance (including immediate neighbours so linear
+    // interpolation between samples never dips into a stepped voxel edge).
+    if (terrain && dCity >= city.hitRadius && x >= 0 && x < terrain.width && z >= 0 && z < terrain.depth) {
+      const ground = Math.max(
+        heightAt(terrain, x, z),
+        heightAt(terrain, x + 1, z),
+        heightAt(terrain, x - 1, z),
+        heightAt(terrain, x, z + 1),
+        heightAt(terrain, x, z - 1),
+      );
+      const minClearY = ground + 2.5;
+      if (y < minClearY) y = minClearY;
+    }
+
+    points.push(vec3(x, y, z));
+  }
+
+  // Light smoothing pass on Y after terrain clamping so climbs over hills are fluid.
+  for (let pass = 0; pass < 2; pass++) {
+    for (let i = 1; i < points.length - 1; i++) {
+      const p = points[i];
+      const dCity = Math.hypot(p.x - city.x, p.z - city.z);
+      if (dCity < city.hitRadius) continue;
+      const avgY = (points[i - 1].y + p.y * 2 + points[i + 1].y) * 0.25;
+      if (terrain && p.x >= 0 && p.x < terrain.width && p.z >= 0 && p.z < terrain.depth) {
+        const ground = Math.max(
+          heightAt(terrain, p.x, p.z),
+          heightAt(terrain, p.x + 1, p.z),
+          heightAt(terrain, p.x - 1, p.z),
+          heightAt(terrain, p.x, p.z + 1),
+          heightAt(terrain, p.x, p.z - 1),
+        );
+        p.y = Math.max(avgY, ground + 2.0);
+      } else {
+        p.y = avgY;
+      }
     }
   }
 
@@ -174,7 +342,6 @@ export function sampleRoute(route: MissileRoute, distance: number): { pos: Vec3;
     };
   }
 
-  // Binary search segment.
   let lo = 0;
   let hi = cumLen.length - 1;
   while (lo + 1 < hi) {
@@ -191,11 +358,10 @@ export function sampleRoute(route: MissileRoute, distance: number): { pos: Vec3;
 }
 
 /** Create the deterministic wave of missiles from CONFIG. */
-export function createWave(): Missile[] {
+export function createWave(terrain?: Terrain): Missile[] {
   const rand = mulberry32(CONFIG.missiles.spawnSeed);
   const count = CONFIG.missiles.count;
 
-  // Deterministic Fisher-Yates shuffle of route indices so every wave uses all routes.
   const order = Array.from({ length: ROUTE_WAYPOINTS_2D.length }, (_, i) => i);
   for (let i = order.length - 1; i > 0; i--) {
     const j = Math.floor(rand() * (i + 1));
@@ -207,11 +373,13 @@ export function createWave(): Missile[] {
 
   for (let i = 0; i < count; i++) {
     const routeIndex = order[i % order.length];
-    const route = buildRoute(ROUTE_WAYPOINTS_2D[routeIndex]);
+    const profile = ROUTE_PROFILES[routeIndex % ROUTE_PROFILES.length];
+    const route = buildRoute(ROUTE_WAYPOINTS_2D[routeIndex], profile, terrain);
     const start = sampleRoute(route, 0);
     missiles.push({
       id: i + 1,
       routeIndex,
+      kind: profile.kind,
       spawnTime,
       route,
       status: 'pending',
@@ -219,8 +387,8 @@ export function createWave(): Missile[] {
       pos: cloneVec3(start.pos),
       prevPos: cloneVec3(start.pos),
       dir: cloneVec3(start.dir),
-      speed: CONFIG.missiles.speed,
-      tracked: true,
+      speed: CONFIG.missiles.speed * profile.speedMult,
+      tracked: false,
     });
     const gap =
       CONFIG.missiles.spawnIntervalMin +
