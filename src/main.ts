@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { CONFIG } from './config';
 import { CameraRig } from './render/cameraRig';
+import { CityEffectsView } from './render/cityEffects';
 import { InterceptorView } from './render/interceptorView';
 import { MissileView } from './render/missileView';
 import { buildScene } from './render/scene';
@@ -9,9 +10,9 @@ import { hasLineOfSight } from './sim/los';
 import { generateTerrain, heightAt } from './sim/terrain';
 import {
   canPlaceUnit,
+  cityHealth,
   createWorld,
   fireInterceptor,
-  isWaveComplete,
   placeUnit,
   resetToSetup,
   startWave,
@@ -40,13 +41,15 @@ const { scene, terrainMesh } = buildScene(terrain);
 const missileView = new MissileView();
 const unitView = new UnitView();
 const interceptorView = new InterceptorView();
-scene.add(missileView.group, unitView.group, interceptorView.group);
+const cityEffects = new CityEffectsView();
+scene.add(missileView.group, unitView.group, interceptorView.group, cityEffects.group);
 
 let selectedTool: ToolMode = 'radar';
 let selectedUnitId: number | null = null;
 let hoveredMissileId: number | null = null;
 let hoverPoint: { x: number; y: number; z: number } | null = null;
 let lastAlpha = 1;
+let seenExplosionId = 0;
 
 const raycaster = new THREE.Raycaster();
 const ndc = new THREE.Vector2();
@@ -66,7 +69,7 @@ function pickTerrain(clientX: number, clientY: number): { x: number; y: number; 
 }
 
 /** Screen-space pick for a placed radar or launcher within `maxPx` pixels. */
-function pickUnit(clientX: number, clientY: number, maxPx = 24): PlacedUnit | null {
+function pickUnit(clientX: number, clientY: number, maxPx = 26): PlacedUnit | null {
   const rect = renderer.domElement.getBoundingClientRect();
   let best: PlacedUnit | null = null;
   let bestDistSq = maxPx * maxPx;
@@ -91,8 +94,9 @@ const rig = new CameraRig(renderer.domElement, {
     if (world.phase === 'setup') {
       hoveredMissileId = null;
       hoverPoint = selectedTool === 'select' ? null : pickTerrain(clientX, clientY);
-      renderer.domElement.style.cursor = selectedTool === 'select' && pickUnit(clientX, clientY) ? 'pointer' : '';
-    } else {
+      renderer.domElement.style.cursor =
+        selectedTool === 'select' && pickUnit(clientX, clientY) ? 'pointer' : '';
+    } else if (world.phase === 'wave') {
       hoverPoint = null;
       const m = missileView.pickTrackedMissile(
         clientX,
@@ -110,6 +114,10 @@ const rig = new CameraRig(renderer.domElement, {
       } else {
         renderer.domElement.style.cursor = '';
       }
+    } else {
+      hoveredMissileId = null;
+      hoverPoint = null;
+      renderer.domElement.style.cursor = '';
     }
   },
   onClick: (clientX, clientY) => {
@@ -133,7 +141,9 @@ const rig = new CameraRig(renderer.domElement, {
       return;
     }
 
-    // Wave phase: clicking a tracked missile fires an interceptor; otherwise select a placed unit.
+    if (world.phase !== 'wave') return;
+
+    // Wave phase: clicking near a tracked missile fires an interceptor; otherwise select a placed unit.
     const missile = missileView.pickTrackedMissile(
       clientX,
       clientY,
@@ -157,12 +167,51 @@ const rig = new CameraRig(renderer.domElement, {
   },
 });
 
-// Top-left status badge
-const statusEl = document.createElement('div');
-statusEl.className = 'status-badge';
-document.body.appendChild(statusEl);
+// Red vignette flash on city impact
+const damageFlashEl = document.createElement('div');
+damageFlashEl.className = 'damage-flash';
+document.body.appendChild(damageFlashEl);
+let damageFlashTimer = 0;
+function triggerDamageFlash(): void {
+  damageFlashEl.classList.add('visible');
+  window.clearTimeout(damageFlashTimer);
+  damageFlashTimer = window.setTimeout(() => damageFlashEl.classList.remove('visible'), 280);
+}
 
-// Brief toast feedback (e.g. "Target out of launcher range")
+// Top HUD bar (City Health, Interceptors Left, Missiles Remaining, Time & Auto-Fire controls)
+const hudEl = document.createElement('div');
+hudEl.className = 'hud';
+hudEl.innerHTML = `
+  <div class="hud-left">
+    <div class="hud-card" id="hud-health-card">
+      <div class="hud-label">City Health</div>
+      <div class="health-pips" id="hud-health-pips"></div>
+    </div>
+    <div class="hud-card">
+      <div class="hud-label">Interceptors</div>
+      <div class="hud-value" id="hud-ammo">0</div>
+    </div>
+    <div class="hud-card">
+      <div class="hud-label">Missiles Left</div>
+      <div class="hud-value" id="hud-missiles">6 / 6</div>
+    </div>
+    <div class="time-pill" id="hud-time">SETUP</div>
+  </div>
+  <div class="hud-right">
+    <button class="hud-btn" id="btn-autofire" type="button">[T] Auto-Fire: OFF</button>
+    <button class="hud-btn" id="btn-restart-top" type="button" style="display:none">Restart</button>
+  </div>
+`;
+document.body.appendChild(hudEl);
+
+const hudHealthPips = hudEl.querySelector<HTMLDivElement>('#hud-health-pips')!;
+const hudAmmo = hudEl.querySelector<HTMLDivElement>('#hud-ammo')!;
+const hudMissiles = hudEl.querySelector<HTMLDivElement>('#hud-missiles')!;
+const hudTime = hudEl.querySelector<HTMLDivElement>('#hud-time')!;
+const btnAutoFire = hudEl.querySelector<HTMLButtonElement>('#btn-autofire')!;
+const btnRestartTop = hudEl.querySelector<HTMLButtonElement>('#btn-restart-top')!;
+
+// Brief toast feedback
 const toastEl = document.createElement('div');
 toastEl.className = 'toast';
 document.body.appendChild(toastEl);
@@ -199,12 +248,53 @@ const btnLauncher = setupBar.querySelector<HTMLButtonElement>('#btn-launcher')!;
 const btnUndo = setupBar.querySelector<HTMLButtonElement>('#btn-undo')!;
 const btnStart = setupBar.querySelector<HTMLButtonElement>('#btn-start')!;
 
-// Reset button during wave phase
-const resetBtn = document.createElement('button');
-resetBtn.className = 'reset-btn';
-resetBtn.type = 'button';
-resetBtn.textContent = 'Reset Setup';
-document.body.appendChild(resetBtn);
+// End-of-wave Win / Lose overlay
+const outcomeEl = document.createElement('div');
+outcomeEl.className = 'outcome-overlay';
+outcomeEl.innerHTML = `
+  <div class="outcome-card">
+    <div class="outcome-badge" id="outcome-badge">VICTORY</div>
+    <h1 class="outcome-title" id="outcome-title">City Defended</h1>
+    <p class="outcome-sub" id="outcome-sub"></p>
+    <div class="outcome-stats" id="outcome-stats"></div>
+    <div class="outcome-actions">
+      <button class="start-btn" id="btn-replay-layout" type="button">Replay Wave (Keep Layout)</button>
+      <button class="tool-btn" id="btn-new-setup" type="button">New Setup</button>
+    </div>
+  </div>
+`;
+document.body.appendChild(outcomeEl);
+
+const outcomeBadge = outcomeEl.querySelector<HTMLDivElement>('#outcome-badge')!;
+const outcomeTitle = outcomeEl.querySelector<HTMLHeadingElement>('#outcome-title')!;
+const outcomeSub = outcomeEl.querySelector<HTMLParagraphElement>('#outcome-sub')!;
+const outcomeStats = outcomeEl.querySelector<HTMLDivElement>('#outcome-stats')!;
+const btnReplayLayout = outcomeEl.querySelector<HTMLButtonElement>('#btn-replay-layout')!;
+const btnNewSetup = outcomeEl.querySelector<HTMLButtonElement>('#btn-new-setup')!;
+
+function toggleAutoFire(): void {
+  world.autoFire = !world.autoFire;
+  updateUI();
+}
+
+function beginWave(): void {
+  if (startWave(world)) {
+    hoverPoint = null;
+    hoveredMissileId = null;
+    seenExplosionId = 0;
+    accumulator = 0;
+    updateUI();
+  }
+}
+
+function fullRestart(): void {
+  resetToSetup(world);
+  selectedUnitId = null;
+  hoveredMissileId = null;
+  seenExplosionId = 0;
+  accumulator = 0;
+  updateUI();
+}
 
 function setTool(tool: ToolMode): void {
   selectedTool = tool;
@@ -227,29 +317,22 @@ btnUndo.addEventListener('click', () => {
   if (removed && removed.id === selectedUnitId) selectedUnitId = null;
   updateUI();
 });
-btnStart.addEventListener('click', () => {
-  if (startWave(world)) {
-    hoverPoint = null;
-    accumulator = 0;
-    updateUI();
-  }
-});
-resetBtn.addEventListener('click', () => {
-  resetToSetup(world);
-  selectedUnitId = null;
-  hoveredMissileId = null;
-  accumulator = 0;
-  updateUI();
-});
+btnStart.addEventListener('click', beginWave);
+btnAutoFire.addEventListener('click', toggleAutoFire);
+btnRestartTop.addEventListener('click', fullRestart);
+btnReplayLayout.addEventListener('click', beginWave);
+btnNewSetup.addEventListener('click', fullRestart);
 
 const hint = document.createElement('div');
 hint.className = 'hint';
 hint.textContent =
-  'Drag: pan · Scroll/pinch: zoom · Sideways scroll / Q E: rotate · Click missile: fire · Click unit: inspect dome · Space: pause · Shift: slow-mo';
+  'Drag: pan · Scroll/pinch: zoom · Sideways scroll / Q E: rotate · Click missile: fire · T: auto-fire · Space: pause · Shift: slow-mo';
 document.body.appendChild(hint);
 
 window.addEventListener('keydown', (e) => {
-  if (e.code === 'Digit0' || e.code === 'Escape') {
+  if (e.code === 'KeyT' && !e.repeat) {
+    toggleAutoFire();
+  } else if (e.code === 'Digit0' || e.code === 'Escape') {
     if (world.phase === 'setup') {
       setTool('select');
     } else {
@@ -270,18 +353,10 @@ window.addEventListener('keydown', (e) => {
   } else if (e.code === 'ShiftLeft' || e.code === 'ShiftRight') {
     world.slowMo = true;
   } else if (e.code === 'Enter' && !e.repeat) {
-    if (world.phase === 'setup') {
-      if (!btnStart.disabled && startWave(world)) {
-        hoverPoint = null;
-        accumulator = 0;
-        updateUI();
-      }
-    } else {
-      resetToSetup(world);
-      selectedUnitId = null;
-      hoveredMissileId = null;
-      accumulator = 0;
-      updateUI();
+    if (world.phase === 'setup' && !btnStart.disabled) {
+      beginWave();
+    } else if (world.phase === 'won' || world.phase === 'lost') {
+      beginWave();
     }
   }
 });
@@ -328,14 +403,14 @@ function updateInspector(): void {
       <div class="inspector-row"><span>Speed</span><span>${hoveredMissile.speed.toFixed(1)} vox/s</span></div>
       <div class="inspector-row"><span>Altitude</span><span>${hoveredMissile.pos.y.toFixed(1)} m</span></div>
       <div class="inspector-row"><span>To City</span><span>${distCity.toFixed(0)} m</span></div>
-      <div class="inspector-foot">Click to launch interceptor</div>
+      <div class="inspector-foot">${world.autoFire ? 'Auto-Fire active · Click to fire manually' : 'Click to launch interceptor'}</div>
     `;
     inspectorEl.classList.add('visible');
     return;
   }
 
   const unit = selectedUnitId !== null ? world.units.find((u) => u.id === selectedUnitId) : undefined;
-  if (!unit) {
+  if (!unit || world.phase === 'won' || world.phase === 'lost') {
     inspectorEl.classList.remove('visible');
     return;
   }
@@ -366,14 +441,68 @@ function updateInspector(): void {
   inspectorEl.classList.add('visible');
 }
 
+function renderHealthPips(hp: number, maxHp: number): void {
+  const tone = hp >= 3 ? 'good' : hp === 2 ? 'warn' : 'crit';
+  let html = '';
+  for (let i = 0; i < maxHp; i++) {
+    html += `<span class="pip ${i < hp ? `filled ${tone}` : ''}"></span>`;
+  }
+  html += `<span class="pip-text">${hp}/${maxHp}</span>`;
+  hudHealthPips.innerHTML = html;
+}
+
+let lastOutcomePhase: string = 'setup';
+
 function updateUI(): void {
   const isSetup = world.phase === 'setup';
+  const isEnded = world.phase === 'won' || world.phase === 'lost';
+
   setupBar.style.display = isSetup ? 'flex' : 'none';
-  resetBtn.style.display = isSetup ? 'none' : 'block';
+  btnRestartTop.style.display = isSetup ? 'none' : 'inline-block';
 
+  // HUD stat cards
+  const hp = cityHealth(world);
+  renderHealthPips(hp, CONFIG.city.maxHealth);
+
+  const ammo = totalAmmoRemaining(world);
+  const inAir = world.interceptors.filter((ic) => ic.status === 'flying').length;
+  hudAmmo.textContent = inAir > 0 ? `${ammo} (${inAir} in air)` : `${ammo}`;
+
+  const remaining = world.missiles.filter((m) => m.status === 'pending' || m.status === 'flying').length;
+  const tracked = world.missiles.filter((m) => m.status === 'flying' && m.tracked).length;
+  hudMissiles.textContent =
+    world.phase === 'wave' && tracked > 0
+      ? `${remaining} / ${CONFIG.missiles.count} (${tracked} tracked)`
+      : `${remaining} / ${CONFIG.missiles.count}`;
+
+  // Time pill
+  hudTime.className = 'time-pill';
+  if (isSetup) {
+    hudTime.textContent = 'SETUP';
+    hudTime.classList.add('setup');
+  } else if (world.phase === 'won') {
+    hudTime.textContent = 'VICTORY';
+    hudTime.classList.add('won');
+  } else if (world.phase === 'lost') {
+    hudTime.textContent = 'DEFEAT';
+    hudTime.classList.add('lost');
+  } else if (world.paused) {
+    hudTime.textContent = 'PAUSED';
+    hudTime.classList.add('paused');
+  } else if (world.slowMo) {
+    hudTime.textContent = 'SLOW-MO';
+    hudTime.classList.add('slowmo');
+  } else {
+    hudTime.textContent = 'LIVE';
+    hudTime.classList.add('live');
+  }
+
+  // Auto-fire button
+  btnAutoFire.textContent = `[T] Auto-Fire: ${world.autoFire ? 'ON' : 'OFF'}`;
+  btnAutoFire.classList.toggle('active-toggle', world.autoFire);
+
+  // Setup bar buttons
   const radars = world.units.filter((u) => u.type === 'radar').length;
-  const launchers = world.units.filter((u) => u.type === 'launcher').length;
-
   if (isSetup) {
     budgetPill.textContent = `Budget: $${world.budget}`;
     btnRadar.disabled = world.budget < unitCost('radar');
@@ -381,17 +510,43 @@ function updateUI(): void {
     btnUndo.disabled = world.units.length === 0;
     btnStart.disabled = radars === 0;
     btnStart.title = radars === 0 ? 'Place at least one radar to detect incoming missiles' : '';
-    statusEl.textContent = `SETUP · Radars: ${radars} · Launchers: ${launchers} · Place units then press Start Wave`;
-  } else {
-    const tracked = world.missiles.filter((m) => m.status === 'flying' && m.tracked).length;
-    const remaining = world.missiles.filter((m) => m.status === 'pending' || m.status === 'flying').length;
-    const ammo = totalAmmoRemaining(world);
-    const timeTag = world.paused ? 'PAUSED' : world.slowMo ? 'SLOW-MO' : 'LIVE';
-    const done = isWaveComplete(world) ? ' · Wave finished' : '';
-    statusEl.textContent = `${timeTag} · Interceptors: ${ammo} · Tracked: ${tracked} · Missiles left: ${remaining} · City hits: ${world.cityHits}${done}`;
   }
 
+  // Win / Lose modal
+  outcomeEl.classList.toggle('visible', isEnded);
+  if (isEnded && lastOutcomePhase !== world.phase) {
+    const won = world.phase === 'won';
+    const destroyed = world.missiles.filter((m) => m.status === 'destroyed').length;
+    const spent = CONFIG.economy.startingBudget - world.budget;
+    outcomeBadge.textContent = won ? 'VICTORY' : 'DEFEAT';
+    outcomeBadge.className = `outcome-badge ${won ? 'won' : 'lost'}`;
+    outcomeTitle.textContent = won ? 'City Defended' : 'City Destroyed';
+    outcomeSub.textContent = won
+      ? 'You cleared the wave with the city still standing.'
+      : 'Four missiles struck the city. Adjust your radar & launcher positions and try again.';
+    outcomeStats.innerHTML = `
+      <div class="stat-box"><span>Intercepted</span><strong>${destroyed} / ${CONFIG.missiles.count}</strong></div>
+      <div class="stat-box"><span>City Health</span><strong>${hp} / ${CONFIG.city.maxHealth}</strong></div>
+      <div class="stat-box"><span>Interceptors Fired</span><strong>${world.interceptorsFired}</strong></div>
+      <div class="stat-box"><span>Budget Spent</span><strong>$${spent} / $${CONFIG.economy.startingBudget}</strong></div>
+    `;
+  }
+  lastOutcomePhase = world.phase;
+
   updateInspector();
+}
+
+function handleNewExplosions(): void {
+  for (const ex of world.explosions) {
+    if (ex.id <= seenExplosionId) continue;
+    seenExplosionId = ex.id;
+    if (ex.kind === 'city') {
+      rig.addShake(CONFIG.explosions.cityHitShake);
+      triggerDamageFlash();
+    } else if (ex.kind === 'intercept') {
+      rig.addShake(CONFIG.explosions.interceptShake);
+    }
+  }
 }
 
 updateUI();
@@ -408,8 +563,11 @@ function frame(now: number): void {
     while (accumulator >= fixedDt) {
       stepWorld(world, fixedDt);
       accumulator -= fixedDt;
+      if (world.phase !== 'wave') break;
     }
   }
+
+  handleNewExplosions();
 
   // Update holographic placement dome preview during setup.
   if (world.phase === 'setup' && selectedTool !== 'select' && hoverPoint) {
@@ -421,13 +579,16 @@ function frame(now: number): void {
 
   // Show holographic dome for selected unit.
   const selectedUnit =
-    selectedUnitId !== null ? (world.units.find((u) => u.id === selectedUnitId) ?? null) : null;
+    selectedUnitId !== null && (world.phase === 'setup' || world.phase === 'wave')
+      ? (world.units.find((u) => u.id === selectedUnitId) ?? null)
+      : null;
   unitView.setSelectedUnit(selectedUnit);
 
   lastAlpha = world.paused || world.phase !== 'wave' ? 1 : accumulator / fixedDt;
   unitView.sync(world, dtReal);
   missileView.sync(world, lastAlpha, rig.camera, hoveredMissileId);
   interceptorView.sync(world, lastAlpha);
+  cityEffects.update(world.cityHits, dtReal, world.paused);
   updateUI();
 
   renderer.render(scene, rig.camera);

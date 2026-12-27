@@ -16,7 +16,7 @@ import {
   type Vec3,
 } from './vec3';
 
-export type GamePhase = 'setup' | 'wave';
+export type GamePhase = 'setup' | 'wave' | 'won' | 'lost';
 export type UnitType = 'radar' | 'launcher';
 export type InterceptorStatus = 'flying' | 'detonated' | 'expired';
 export type ExplosionKind = 'intercept' | 'city' | 'dud';
@@ -68,9 +68,13 @@ export interface SimWorld {
   time: number;
   paused: boolean;
   slowMo: boolean;
+  /** When true, launchers automatically fire at tracked missiles entering range. */
+  autoFire: boolean;
+  autoFireTimer: number;
   missiles: Missile[];
   interceptors: Interceptor[];
   nextInterceptorId: number;
+  interceptorsFired: number;
   explosions: SimExplosion[];
   nextExplosionId: number;
   cityHits: number;
@@ -86,9 +90,12 @@ export function createWorld(terrain: Terrain): SimWorld {
     time: 0,
     paused: false,
     slowMo: false,
+    autoFire: false,
+    autoFireTimer: 0,
     missiles: createWave(terrain),
     interceptors: [],
     nextInterceptorId: 1,
+    interceptorsFired: 0,
     explosions: [],
     nextExplosionId: 1,
     cityHits: 0,
@@ -101,6 +108,10 @@ export function unitCost(type: UnitType): number {
 
 export function unitRange(type: UnitType): number {
   return type === 'radar' ? CONFIG.radar.range : CONFIG.launcher.range;
+}
+
+export function cityHealth(world: SimWorld): number {
+  return Math.max(0, CONFIG.city.maxHealth - world.cityHits);
 }
 
 export function canPlaceUnit(
@@ -162,14 +173,17 @@ export function undoLastUnit(world: SimWorld): PlacedUnit | null {
   return removed;
 }
 
+/** Start (or replay) the wave using the currently placed units. */
 export function startWave(world: SimWorld): boolean {
-  if (world.phase !== 'setup') return false;
+  if (world.phase === 'wave') return false;
   world.phase = 'wave';
   world.time = 0;
   world.cityHits = 0;
   world.paused = false;
+  world.autoFireTimer = 0;
   world.missiles = createWave(world.terrain);
   world.interceptors = [];
+  world.interceptorsFired = 0;
   world.explosions = [];
   for (const u of world.units) {
     if (u.type === 'launcher') u.ammo = u.maxAmmo;
@@ -177,6 +191,7 @@ export function startWave(world: SimWorld): boolean {
   return true;
 }
 
+/** Reset completely back to setup phase with full budget and no placed units. */
 export function resetToSetup(world: SimWorld): void {
   world.phase = 'setup';
   world.budget = CONFIG.economy.startingBudget;
@@ -185,9 +200,11 @@ export function resetToSetup(world: SimWorld): void {
   world.time = 0;
   world.paused = false;
   world.slowMo = false;
+  world.autoFireTimer = 0;
   world.cityHits = 0;
   world.missiles = createWave(world.terrain);
   world.interceptors = [];
+  world.interceptorsFired = 0;
   world.explosions = [];
 }
 
@@ -209,6 +226,13 @@ export function isPositionTracked(world: SimWorld, pos: Vec3): boolean {
     }
   }
   return false;
+}
+
+/** Returns true if a flying interceptor is already chasing `missileId`. */
+function hasActiveInterceptorFor(world: SimWorld, missileId: number): boolean {
+  return world.interceptors.some(
+    (ic) => ic.status === 'flying' && ic.targetMissileId === missileId,
+  );
 }
 
 /**
@@ -249,8 +273,8 @@ export function fireInterceptor(
   }
 
   bestLauncher.ammo -= 1;
+  world.interceptorsFired += 1;
   const startPos = cloneVec3(bestLauncher.eyePos);
-  // Launch angled slightly skyward toward the target for a crisp SAM arc.
   const toTarget = normalizeVec3(subVec3(target.pos, startPos));
   const launchDir = normalizeVec3(vec3(toTarget.x, Math.max(0.45, toTarget.y + 0.35), toTarget.z));
 
@@ -290,11 +314,37 @@ function steerDirection(cur: Vec3, desired: Vec3, maxAngle: number): Vec3 {
     return cloneVec3(desired);
   }
   const t = maxAngle / angle;
-  // Spherical linear interpolation between unit vectors.
   const sinA = Math.sin(angle);
   const w0 = Math.sin((1 - t) * angle) / sinA;
   const w1 = Math.sin(t * angle) / sinA;
   return normalizeVec3(addVec3(scaleVec3(cur, w0), scaleVec3(desired, w1)));
+}
+
+/** Automated engagement: pick the highest-priority tracked missile not yet engaged. */
+function runAutoFire(world: SimWorld, dt: number): void {
+  if (!world.autoFire) return;
+  if (world.autoFireTimer > 0) {
+    world.autoFireTimer = Math.max(0, world.autoFireTimer - dt);
+    return;
+  }
+
+  const city = CONFIG.city;
+  // Sort tracked, unengaged missiles by proximity to the city (closest threat first).
+  const candidates = world.missiles
+    .filter((m) => m.status === 'flying' && m.tracked && !hasActiveInterceptorFor(world, m.id))
+    .sort((a, b) => {
+      const da = (a.pos.x - city.x) ** 2 + (a.pos.z - city.z) ** 2;
+      const db = (b.pos.x - city.x) ** 2 + (b.pos.z - city.z) ** 2;
+      return da - db;
+    });
+
+  for (const m of candidates) {
+    const res = fireInterceptor(world, m.id);
+    if (res.ok) {
+      world.autoFireTimer = CONFIG.interceptors.autoFireCooldown;
+      break;
+    }
+  }
 }
 
 /** Advance simulation by one fixed timestep `dt` (seconds). */
@@ -355,7 +405,10 @@ export function stepWorld(world: SimWorld, dt: number): void {
     m.tracked = isPositionTracked(world, m.pos);
   }
 
-  // 2. Advance interceptors & run swept hit detection.
+  // 2. Automated engagement (when enabled).
+  runAutoFire(world, dt);
+
+  // 3. Advance interceptors & run swept hit detection.
   const combinedRadius = CONFIG.interceptors.hitRadius + CONFIG.missiles.hitRadius;
   const maxTurn = CONFIG.interceptors.turnRateRad * dt;
   const maxTrail = CONFIG.interceptors.trailPoints;
@@ -374,7 +427,6 @@ export function stepWorld(world: SimWorld, dt: number): void {
       ic.trackingTarget = false;
     }
 
-    // Steer toward lastKnownPos (which equals live target.pos whenever tracked).
     const toGoal = subVec3(ic.lastKnownPos, ic.pos);
     const distToGoal = distVec3(ic.pos, ic.lastKnownPos);
     if (distToGoal > 1e-4) {
@@ -384,13 +436,11 @@ export function stepWorld(world: SimWorld, dt: number): void {
 
     ic.pos = addVec3(ic.pos, scaleVec3(ic.dir, ic.speed * dt));
 
-    // Keep history for smooth trail rendering.
     ic.history.push(cloneVec3(ic.pos));
     if (ic.history.length > maxTrail) {
       ic.history.shift();
     }
 
-    // Swept collision check against all flying missiles (prioritizing designated target).
     let hitMissile: Missile | null = null;
     let hitPoint: Vec3 | null = null;
     for (const m of world.missiles) {
@@ -412,7 +462,6 @@ export function stepWorld(world: SimWorld, dt: number): void {
       continue;
     }
 
-    // Expire if out of fuel, or if untracked and reached last known position.
     const arrivedAtLastKnown =
       !ic.trackingTarget &&
       distVec3(ic.pos, ic.lastKnownPos) <= CONFIG.interceptors.lastKnownArriveRadius;
@@ -421,6 +470,13 @@ export function stepWorld(world: SimWorld, dt: number): void {
       ic.status = 'expired';
       pushExplosion(world, ic.pos, 'dud');
     }
+  }
+
+  // 4. Check win / lose conditions.
+  if (world.cityHits >= CONFIG.city.maxHealth) {
+    world.phase = 'lost';
+  } else if (isWaveComplete(world)) {
+    world.phase = 'won';
   }
 
   // Prune finished explosions older than their render duration.

@@ -73,6 +73,8 @@ export const CONFIG = {
     hitRadius: 10,
     /** Scale applied to the voxel city model. */
     modelScale: 2.2,
+    /** City survives 3 hits; the 4th hit loses. */
+    maxHealth: 4,
   },
 
   camera: {
@@ -144,6 +146,8 @@ export const CONFIG = {
     modelScale: 1.6,
     /** Number of sampled points in each missile's exhaust trail. */
     trailPoints: 28,
+    /** Generous screen-space click radius (px) around tracked missiles in manual mode. */
+    clickPickRadiusPx: 54,
   },
 
   economy: {
@@ -191,6 +195,8 @@ export const CONFIG = {
     modelScale: 1.35,
     /** Number of sampled points in each interceptor's trail. */
     trailPoints: 24,
+    /** Minimum delay (seconds) between automated interceptor launches. */
+    autoFireCooldown: 0.45,
   },
 
   explosions: {
@@ -198,6 +204,9 @@ export const CONFIG = {
     duration: 0.85,
     /** Number of debris voxel cubes per explosion. */
     particleCount: 16,
+    /** Camera shake amplitudes. */
+    interceptShake: 0.9,
+    cityHitShake: 2.8,
   },
 } as const;
 

@@ -33,6 +33,8 @@ export class CameraRig {
   private goalDistance = this.distance;
   private readonly target = new THREE.Vector3(C.target.x, C.target.y, C.target.z);
   private readonly goalTarget = this.target.clone();
+  private shakeMag = 0;
+  private shakePhase = 0;
 
   private mode: 'none' | 'pan' | 'rotate' = 'none';
   private pointerId = -1;
@@ -72,6 +74,11 @@ export class CameraRig {
     this.camera.updateProjectionMatrix();
   }
 
+  /** Trigger a short decaying camera shake (e.g. on explosion or city impact). */
+  addShake(intensity: number): void {
+    this.shakeMag = Math.min(4.0, Math.max(this.shakeMag, intensity));
+  }
+
   /** Real-time update (independent of simulation time, so it works while paused). */
   update(dtReal: number): void {
     this.handleKeys(dtReal);
@@ -80,6 +87,12 @@ export class CameraRig {
     this.pitch += (this.goalPitch - this.pitch) * k;
     this.distance += (this.goalDistance - this.distance) * k;
     this.target.lerp(this.goalTarget, k);
+    if (this.shakeMag > 0.01) {
+      this.shakePhase += dtReal * 55;
+      this.shakeMag *= Math.exp(-9 * dtReal);
+    } else {
+      this.shakeMag = 0;
+    }
     this.apply();
   }
 
@@ -107,10 +120,13 @@ export class CameraRig {
 
   private apply(): void {
     const horiz = this.distance * Math.cos(this.pitch);
+    const sx = this.shakeMag > 0 ? Math.sin(this.shakePhase * 1.3) * this.shakeMag : 0;
+    const sy = this.shakeMag > 0 ? Math.cos(this.shakePhase * 1.9) * this.shakeMag * 0.6 : 0;
+    const sz = this.shakeMag > 0 ? Math.sin(this.shakePhase * 2.3 + 1) * this.shakeMag : 0;
     this.camera.position.set(
-      this.target.x + horiz * Math.sin(this.yaw),
-      this.target.y + this.distance * Math.sin(this.pitch),
-      this.target.z + horiz * Math.cos(this.yaw),
+      this.target.x + horiz * Math.sin(this.yaw) + sx,
+      this.target.y + this.distance * Math.sin(this.pitch) + sy,
+      this.target.z + horiz * Math.cos(this.yaw) + sz,
     );
     this.camera.lookAt(this.target);
     this.camera.updateMatrixWorld();

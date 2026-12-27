@@ -15,7 +15,7 @@ interface MissileVisual {
 const M = CONFIG.missiles;
 
 function buildReticle(): THREE.LineLoop {
-  const s = 2.8;
+  const s = 3.8;
   const pts = [
     new THREE.Vector3(0, s, 0),
     new THREE.Vector3(s, 0, 0),
@@ -26,7 +26,7 @@ function buildReticle(): THREE.LineLoop {
   const mat = new THREE.LineBasicMaterial({
     color: 0xff4d4f,
     transparent: true,
-    opacity: 0.85,
+    opacity: 0.88,
     depthTest: false,
   });
   const loop = new THREE.LineLoop(geom, mat);
@@ -90,7 +90,7 @@ export class MissileView {
     dom: HTMLElement,
     world: SimWorld,
     alpha: number,
-    maxPx = 28,
+    maxPx: number = CONFIG.missiles.clickPickRadiusPx,
   ): Missile | null {
     const rect = dom.getBoundingClientRect();
     let best: Missile | null = null;
@@ -174,10 +174,10 @@ export class MissileView {
     // Billboarded target diamond reticle
     vis.reticle.position.set(x, y, z);
     vis.reticle.quaternion.copy(camera.quaternion);
-    vis.reticle.scale.setScalar(hovered ? 1.35 : 1.0);
+    vis.reticle.scale.setScalar(hovered ? 1.45 : 1.0);
     const rMat = vis.reticle.material as THREE.LineBasicMaterial;
     rMat.color.setHex(hovered ? 0xffe066 : 0xff4d4f);
-    rMat.opacity = hovered ? 1.0 : 0.78;
+    rMat.opacity = hovered ? 1.0 : 0.82;
 
     const count = M.trailPoints;
     const stepLen = 0.85;

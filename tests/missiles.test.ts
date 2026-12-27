@@ -5,7 +5,6 @@ import { generateTerrain, heightAt } from '../src/sim/terrain';
 import {
   canPlaceUnit,
   createWorld,
-  isWaveComplete,
   placeUnit,
   startWave,
   stepWorld,
@@ -81,7 +80,7 @@ describe('missiles', () => {
     expect(canPlaceUnit(world, 'launcher', 110, 140).ok).toBe(false);
   });
 
-  it('advances on a fixed timestep until all missiles impact the city', () => {
+  it('advances on a fixed timestep until the 4th city hit loses the wave', () => {
     const terrain = generateTerrain();
     const world = createWorld(terrain);
     const dt = CONFIG.sim.fixedDt;
@@ -99,12 +98,12 @@ describe('missiles', () => {
 
     world.paused = false;
     let steps = 0;
-    while (!isWaveComplete(world) && steps < 60 * 60) {
+    while (world.phase === 'wave' && steps < 60 * 60) {
       stepWorld(world, dt);
       steps++;
     }
 
-    expect(isWaveComplete(world)).toBe(true);
-    expect(world.cityHits).toBe(CONFIG.missiles.count);
+    expect(world.phase).toBe('lost');
+    expect(world.cityHits).toBe(CONFIG.city.maxHealth);
   });
 });
