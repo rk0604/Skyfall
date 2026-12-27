@@ -13,11 +13,14 @@ app.appendChild(renderer.domElement);
 
 const terrain = generateTerrain();
 const scene = buildScene(terrain);
-const rig = new CameraRig(renderer.domElement);
+const rig = new CameraRig(renderer.domElement, {
+  bounds: { width: terrain.width, depth: terrain.depth },
+});
 
 const hint = document.createElement('div');
 hint.className = 'hint';
-hint.textContent = 'Right-drag / Q E: rotate · Wheel: zoom';
+hint.textContent =
+  'Drag: pan · Scroll / pinch: zoom · Two-finger sideways scroll, Q/E or right-drag: rotate · R/F: tilt · WASD: pan';
 document.body.appendChild(hint);
 
 function resize(): void {

@@ -9,79 +9,107 @@
  */
 export const CONFIG = {
   terrain: {
-    width: 64,
-    depth: 64,
+    width: 192,
+    depth: 192,
     seed: 1337,
     /** Valley floor height. */
-    baseHeight: 2,
+    baseHeight: 3,
     /** Amplitude of gentle rolling noise on the floor. */
-    baseNoise: 1.4,
+    baseNoise: 3,
+    /** Spatial frequency of the floor noise. */
+    baseNoiseScale: 0.045,
     minHeight: 1,
-    maxHeight: 18,
+    maxHeight: 40,
     ridge: {
       /** Mean z of the ridge crest line. */
-      centerZ: 18,
-      wobbleAmp: 2.5,
-      wobbleFreq: 0.14,
+      centerZ: 52,
+      wobbleAmp: 6,
+      wobbleFreq: 0.045,
       /** Gaussian half-thickness of the ridge, in voxels. */
-      width: 3.4,
-      minPeak: 11,
-      maxPeak: 15,
+      width: 8,
+      minPeak: 22,
+      maxPeak: 32,
+      peakNoiseScale: 0.035,
       /** Extra jaggedness multiplier range (0 = smooth). */
       jagged: 0.3,
+      jaggedNoiseScale: 0.13,
     },
-    /** Notches cut through the ridge that missiles can fly through. */
+    /**
+     * Notches cut through the ridge that missiles can fly through.
+     * flatWidth: half-width of the flat pass floor; halfWidth: softness of the walls.
+     */
     passes: [
-      { x: 13, halfWidth: 2.0, depth: 1.0 },
-      { x: 35, halfWidth: 1.9, depth: 1.0 },
-      { x: 52, halfWidth: 2.0, depth: 1.0 },
+      { x: 36, halfWidth: 3, flatWidth: 4 },
+      { x: 82, halfWidth: 3, flatWidth: 4 },
+      { x: 124, halfWidth: 3, flatWidth: 4 },
+      { x: 160, halfWidth: 3, flatWidth: 4 },
     ],
     /** Gaussian hills in the valley that create radar blind spots. */
     hills: [
-      { x: 22, z: 35, height: 7.5, radius: 3.0 },
-      { x: 44, z: 33, height: 8.5, radius: 3.2 },
-      { x: 33, z: 41, height: 5.5, radius: 2.2 },
-      { x: 12, z: 46, height: 6.0, radius: 2.6 },
-      { x: 53, z: 46, height: 6.5, radius: 2.6 },
+      { x: 58, z: 100, height: 20, radius: 8 },
+      { x: 132, z: 96, height: 22, radius: 9 },
+      { x: 98, z: 118, height: 13, radius: 5 },
+      { x: 100, z: 86, height: 12, radius: 4.5 },
+      { x: 40, z: 140, height: 16, radius: 6 },
+      { x: 154, z: 138, height: 17, radius: 6 },
+      { x: 28, z: 104, height: 14, radius: 5 },
+      { x: 168, z: 106, height: 15, radius: 5.5 },
+      { x: 120, z: 150, height: 10, radius: 4 },
+      { x: 70, z: 158, height: 11, radius: 4 },
     ],
     /** Mountain walls along the east and west map edges. */
-    sideWallWidth: 6,
-    sideWallHeight: 12,
+    sideWallWidth: 16,
+    sideWallHeight: 30,
+    sideWallNoiseScale: 0.1,
     /** Flattened plateau the city is built on. */
-    cityFlatRadius: 7,
-    cityGroundHeight: 3,
+    cityFlatRadius: 18,
+    cityGroundHeight: 4,
   },
 
   city: {
-    x: 32,
-    z: 55,
-    /** Radius of the city's hit volume (sphere centred at ground + radius/2). */
-    hitRadius: 4.5,
+    x: 96,
+    z: 170,
+    /** Radius of the city's hit volume. */
+    hitRadius: 10,
+    /** Scale applied to the voxel city model. */
+    modelScale: 2.2,
   },
 
   camera: {
     fovDeg: 50,
-    /** Point the camera orbits around. */
-    target: { x: 32, y: 4, z: 34 },
+    /** Initial point the camera orbits around (can be panned). */
+    target: { x: 96, y: 6, z: 106 },
     initialYawDeg: 0,
     initialPitchDeg: 55,
-    minPitchDeg: 30,
-    maxPitchDeg: 80,
-    initialDistance: 78,
-    minDistance: 30,
-    maxDistance: 120,
-    /** Radians of yaw per pixel of drag. */
+    minPitchDeg: 25,
+    maxPitchDeg: 85,
+    initialDistance: 230,
+    minDistance: 25,
+    maxDistance: 340,
+    /** Radians of yaw/pitch per pixel of right-drag. */
     dragRotateSpeed: 0.006,
+    /** Pixels the pointer may move before a press counts as a drag, not a click. */
+    clickDragThreshold: 6,
+    /** Zoom sensitivity for mouse wheel / two-finger vertical scroll (per pixel of deltaY). */
+    wheelZoomSpeed: 0.0015,
+    /** Zoom sensitivity for trackpad pinch (ctrl+wheel). */
+    pinchZoomSpeed: 0.012,
+    /** Yaw radians per pixel of two-finger horizontal scroll. */
+    wheelRotateSpeed: 0.004,
     keyRotateSpeedDeg: 90,
-    zoomStep: 1.1,
+    keyTiltSpeedDeg: 45,
+    /** Keyboard pan speed as a fraction of camera distance per second. */
+    keyPanSpeed: 0.8,
     /** Higher = snappier camera smoothing. */
-    damping: 10,
+    damping: 12,
+    /** How far the orbit target may be panned beyond the map edge. */
+    panMargin: 10,
   },
 
   render: {
     skyColor: 0x8fb4d9,
-    fogNear: 110,
-    fogFar: 230,
+    fogNear: 300,
+    fogFar: 650,
     shadowMapSize: 2048,
     sunDirection: { x: -0.5, y: 1.0, z: 0.35 },
   },

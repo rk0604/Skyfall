@@ -48,6 +48,7 @@ export function buildScene(terrain: Terrain): THREE.Scene {
 
   const city = buildCityModel();
   city.position.set(CONFIG.city.x, CONFIG.terrain.cityGroundHeight, CONFIG.city.z);
+  city.scale.setScalar(CONFIG.city.modelScale);
   scene.add(city);
 
   return scene;

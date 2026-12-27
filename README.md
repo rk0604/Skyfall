@@ -16,11 +16,17 @@ npm run build    # type-check + production build into dist/
 
 ## Controls
 
+Designed to work with a trackpad or a mouse.
+
 | Input | Action |
 | --- | --- |
-| Right-drag (or middle-drag) | Rotate / tilt camera |
-| Q / E | Rotate camera |
-| Mouse wheel | Zoom |
+| Drag (one finger / left button) | Pan the map |
+| Two-finger scroll up/down, pinch, or mouse wheel | Zoom (towards the cursor) |
+| Two-finger scroll left/right | Rotate |
+| Right-drag or middle-drag | Rotate and tilt |
+| W A S D / arrow keys | Pan |
+| Q / E | Rotate |
+| R / F | Tilt |
 
 ## Project layout
 

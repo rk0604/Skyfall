@@ -35,20 +35,23 @@ function smoothstep(e0: number, e1: number, x: number): number {
 /** Continuous height field sampled at a cell centre. */
 function rawHeight(x: number, z: number, cfg: TerrainConfig, city: CityConfig): number {
   const { seed, ridge } = cfg;
-  let h = cfg.baseHeight + fbm(x * 0.13, z * 0.13, seed) * cfg.baseNoise;
+  const ns = cfg.baseNoiseScale;
+  let h = cfg.baseHeight + fbm(x * ns, z * ns, seed) * cfg.baseNoise;
 
   // Ridge running east-west with a wobbling crest line.
   const crestZ = ridge.centerZ + ridge.wobbleAmp * Math.sin(x * ridge.wobbleFreq + 1.3);
   const dz = z - crestZ;
-  const peak = ridge.minPeak + (ridge.maxPeak - ridge.minPeak) * fbm(x * 0.11 + 10, 3.7, seed + 1);
+  const peak =
+    ridge.minPeak + (ridge.maxPeak - ridge.minPeak) * fbm(x * ridge.peakNoiseScale + 10, 3.7, seed + 1);
   let r = peak * Math.exp(-(dz * dz) / (2 * ridge.width * ridge.width));
-  r *= 1 - ridge.jagged / 2 + ridge.jagged * valueNoise(x * 0.4, z * 0.4, seed + 2);
+  const js = ridge.jaggedNoiseScale;
+  r *= 1 - ridge.jagged / 2 + ridge.jagged * valueNoise(x * js, z * js, seed + 2);
 
-  // Passes: notches through the ridge.
+  // Passes: flat-bottomed notches through the ridge.
   for (const p of cfg.passes) {
-    const dx = x - p.x;
+    const dx = Math.max(0, Math.abs(x - p.x) - p.flatWidth);
     const notch = Math.exp(-(dx * dx) / (2 * p.halfWidth * p.halfWidth));
-    r *= 1 - notch * p.depth;
+    r *= 1 - notch;
   }
   h += r;
 
@@ -62,7 +65,8 @@ function rawHeight(x: number, z: number, cfg: TerrainConfig, city: CityConfig): 
   const edge = Math.min(x, cfg.width - x);
   if (edge < cfg.sideWallWidth) {
     const k = 1 - edge / cfg.sideWallWidth;
-    h += cfg.sideWallHeight * k * k * (0.7 + 0.6 * valueNoise(x * 0.3, z * 0.3, seed + 3));
+    const ws = cfg.sideWallNoiseScale;
+    h += cfg.sideWallHeight * k * k * (0.7 + 0.6 * valueNoise(x * ws, z * ws, seed + 3));
   }
 
   // Flatten the city plateau.
@@ -90,7 +94,7 @@ export function generateTerrain(
 
 /** Debug helper: ASCII map of heights (one char per column). */
 export function terrainToAscii(t: Terrain): string {
-  const chars = '0123456789ABCDEFGHIJ';
+  const chars = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghij';
   const rows: string[] = [];
   for (let cz = 0; cz < t.depth; cz++) {
     let row = '';

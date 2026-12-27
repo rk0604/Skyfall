@@ -4,35 +4,62 @@ import { CONFIG } from '../config';
 const C = CONFIG.camera;
 const DEG = Math.PI / 180;
 
+export interface CameraRigOptions {
+  /** Size of the map, used to keep the camera target in bounds. */
+  bounds: { width: number; depth: number };
+  /** Called for a left click/tap that didn't turn into a drag. */
+  onClick?: (clientX: number, clientY: number) => void;
+}
+
 /**
- * Angled top-down orbit camera.
- * - Right or middle mouse drag: rotate (yaw) and tilt (pitch)
- * - Mouse wheel: zoom
- * - Q / E: rotate
- * Left mouse is left free for gameplay clicks.
+ * Angled top-down orbit camera, designed to work well on trackpads.
+ * - Left drag (one-finger trackpad drag): grab and pan the map
+ * - Left click without dragging: gameplay click (onClick)
+ * - Two-finger scroll up/down or mouse wheel: zoom towards the cursor
+ * - Pinch: zoom towards the cursor
+ * - Two-finger scroll left/right: rotate
+ * - Right / middle drag: rotate and tilt
+ * - WASD / arrows: pan, Q/E: rotate, R/F: tilt
  */
 export class CameraRig {
   readonly camera: THREE.PerspectiveCamera;
   private yaw = C.initialYawDeg * DEG;
   private pitch = C.initialPitchDeg * DEG;
   private distance: number = C.initialDistance;
-  private targetYaw = this.yaw;
-  private targetPitch = this.pitch;
-  private targetDistance = this.distance;
+  private goalYaw = this.yaw;
+  private goalPitch = this.pitch;
+  private goalDistance = this.distance;
   private readonly target = new THREE.Vector3(C.target.x, C.target.y, C.target.z);
-  private dragging = false;
+  private readonly goalTarget = this.target.clone();
+
+  private mode: 'none' | 'pan' | 'rotate' = 'none';
+  private pointerId = -1;
+  private downX = 0;
+  private downY = 0;
   private lastX = 0;
   private lastY = 0;
+  private movedBeyondThreshold = false;
   private readonly keys = new Set<string>();
 
-  constructor(dom: HTMLElement) {
-    this.camera = new THREE.PerspectiveCamera(C.fovDeg, 1, 0.5, 500);
+  private readonly raycaster = new THREE.Raycaster();
+  private readonly plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+  private readonly ndc = new THREE.Vector2();
+
+  constructor(
+    private readonly dom: HTMLElement,
+    private readonly opts: CameraRigOptions,
+  ) {
+    this.camera = new THREE.PerspectiveCamera(C.fovDeg, 1, 0.5, 1500);
+    dom.style.touchAction = 'none';
     dom.addEventListener('contextmenu', (e) => e.preventDefault());
     dom.addEventListener('pointerdown', this.onPointerDown);
-    window.addEventListener('pointermove', this.onPointerMove);
-    window.addEventListener('pointerup', this.onPointerUp);
+    dom.addEventListener('pointermove', this.onPointerMove);
+    dom.addEventListener('pointerup', this.onPointerUp);
+    dom.addEventListener('pointercancel', this.onPointerUp);
     dom.addEventListener('wheel', this.onWheel, { passive: false });
-    window.addEventListener('keydown', (e) => this.keys.add(e.code));
+    window.addEventListener('keydown', (e) => {
+      if (!e.repeat) this.keys.add(e.code);
+    });
     window.addEventListener('keyup', (e) => this.keys.delete(e.code));
     window.addEventListener('blur', () => this.keys.clear());
     this.apply();
@@ -43,17 +70,37 @@ export class CameraRig {
     this.camera.updateProjectionMatrix();
   }
 
-  /** Real-time update (not tied to simulation time, so it works while paused). */
+  /** Real-time update (independent of simulation time, so it works while paused). */
   update(dtReal: number): void {
-    const keyRot = C.keyRotateSpeedDeg * DEG * dtReal;
-    if (this.keys.has('KeyQ')) this.targetYaw -= keyRot;
-    if (this.keys.has('KeyE')) this.targetYaw += keyRot;
-
+    this.handleKeys(dtReal);
     const k = 1 - Math.exp(-C.damping * dtReal);
-    this.yaw += (this.targetYaw - this.yaw) * k;
-    this.pitch += (this.targetPitch - this.pitch) * k;
-    this.distance += (this.targetDistance - this.distance) * k;
+    this.yaw += (this.goalYaw - this.yaw) * k;
+    this.pitch += (this.goalPitch - this.pitch) * k;
+    this.distance += (this.goalDistance - this.distance) * k;
+    this.target.lerp(this.goalTarget, k);
     this.apply();
+  }
+
+  private handleKeys(dt: number): void {
+    const has = (...codes: string[]) => codes.some((c) => this.keys.has(c));
+    if (has('KeyQ')) this.goalYaw -= C.keyRotateSpeedDeg * DEG * dt;
+    if (has('KeyE')) this.goalYaw += C.keyRotateSpeedDeg * DEG * dt;
+    if (has('KeyR')) this.setPitch(this.goalPitch + C.keyTiltSpeedDeg * DEG * dt);
+    if (has('KeyF')) this.setPitch(this.goalPitch - C.keyTiltSpeedDeg * DEG * dt);
+
+    let fwd = 0;
+    let right = 0;
+    if (has('KeyW', 'ArrowUp')) fwd += 1;
+    if (has('KeyS', 'ArrowDown')) fwd -= 1;
+    if (has('KeyD', 'ArrowRight')) right += 1;
+    if (has('KeyA', 'ArrowLeft')) right -= 1;
+    if (fwd !== 0 || right !== 0) {
+      const speed = C.keyPanSpeed * this.distance * dt;
+      // Camera looks towards -forward; forward on the ground is (-sin yaw, -cos yaw).
+      const fx = -Math.sin(this.yaw);
+      const fz = -Math.cos(this.yaw);
+      this.panBy((fx * fwd - fz * right) * speed, (fz * fwd + fx * right) * speed, true);
+    }
   }
 
   private apply(): void {
@@ -64,34 +111,108 @@ export class CameraRig {
       this.target.z + horiz * Math.cos(this.yaw),
     );
     this.camera.lookAt(this.target);
+    this.camera.updateMatrixWorld();
+  }
+
+  private setPitch(p: number): void {
+    this.goalPitch = clamp(p, C.minPitchDeg * DEG, C.maxPitchDeg * DEG);
+  }
+
+  /** Move the orbit target by (dx, dz), clamped to the map. */
+  private panBy(dx: number, dz: number, smooth: boolean): void {
+    const m = C.panMargin;
+    const { width, depth } = this.opts.bounds;
+    this.goalTarget.x = clamp(this.goalTarget.x + dx, -m, width + m);
+    this.goalTarget.z = clamp(this.goalTarget.z + dz, -m, depth + m);
+    if (!smooth) {
+      this.target.x = this.goalTarget.x;
+      this.target.z = this.goalTarget.z;
+      this.apply();
+    }
+  }
+
+  /** Point on the horizontal plane through the orbit target under a screen position. */
+  private groundPoint(clientX: number, clientY: number, out: THREE.Vector3): boolean {
+    const rect = this.dom.getBoundingClientRect();
+    this.ndc.set(((clientX - rect.left) / rect.width) * 2 - 1, -((clientY - rect.top) / rect.height) * 2 + 1);
+    this.raycaster.setFromCamera(this.ndc, this.camera);
+    this.plane.constant = -this.target.y;
+    return this.raycaster.ray.intersectPlane(this.plane, out) !== null;
   }
 
   private onPointerDown = (e: PointerEvent): void => {
-    if (e.button !== 1 && e.button !== 2) return;
-    this.dragging = true;
-    this.lastX = e.clientX;
-    this.lastY = e.clientY;
+    if (this.mode !== 'none') return;
+    if (e.button === 0) this.mode = 'pan';
+    else if (e.button === 1 || e.button === 2) this.mode = 'rotate';
+    else return;
+    this.pointerId = e.pointerId;
+    this.dom.setPointerCapture(e.pointerId);
+    this.downX = this.lastX = e.clientX;
+    this.downY = this.lastY = e.clientY;
+    this.movedBeyondThreshold = false;
+    // Snap smoothing so grab-panning tracks the cursor exactly.
+    this.target.copy(this.goalTarget);
+    this.apply();
   };
 
+  private readonly prevPt = new THREE.Vector3();
+  private readonly curPt = new THREE.Vector3();
+
   private onPointerMove = (e: PointerEvent): void => {
-    if (!this.dragging) return;
-    const dx = e.clientX - this.lastX;
-    const dy = e.clientY - this.lastY;
+    if (this.mode === 'none' || e.pointerId !== this.pointerId) return;
+    if (!this.movedBeyondThreshold) {
+      if (Math.hypot(e.clientX - this.downX, e.clientY - this.downY) < C.clickDragThreshold) return;
+      this.movedBeyondThreshold = true;
+    }
+    if (this.mode === 'pan') {
+      // Keep the ground point under the cursor fixed ("grab the map").
+      if (this.groundPoint(this.lastX, this.lastY, this.prevPt) && this.groundPoint(e.clientX, e.clientY, this.curPt)) {
+        this.panBy(this.prevPt.x - this.curPt.x, this.prevPt.z - this.curPt.z, false);
+      }
+    } else {
+      this.goalYaw -= (e.clientX - this.lastX) * C.dragRotateSpeed;
+      this.setPitch(this.goalPitch + (e.clientY - this.lastY) * C.dragRotateSpeed);
+    }
     this.lastX = e.clientX;
     this.lastY = e.clientY;
-    this.targetYaw -= dx * C.dragRotateSpeed;
-    this.targetPitch = clamp(this.targetPitch + dy * C.dragRotateSpeed, C.minPitchDeg * DEG, C.maxPitchDeg * DEG);
   };
 
   private onPointerUp = (e: PointerEvent): void => {
-    if (e.button === 1 || e.button === 2) this.dragging = false;
+    if (e.pointerId !== this.pointerId) return;
+    const wasClick = this.mode === 'pan' && !this.movedBeyondThreshold && e.type === 'pointerup';
+    this.mode = 'none';
+    this.pointerId = -1;
+    if (this.dom.hasPointerCapture(e.pointerId)) this.dom.releasePointerCapture(e.pointerId);
+    if (wasClick) this.opts.onClick?.(e.clientX, e.clientY);
   };
 
   private onWheel = (e: WheelEvent): void => {
     e.preventDefault();
-    const factor = e.deltaY > 0 ? C.zoomStep : 1 / C.zoomStep;
-    this.targetDistance = clamp(this.targetDistance * factor, C.minDistance, C.maxDistance);
+    const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 400 : 1;
+    const dy = e.deltaY * unit;
+    const dx = e.deltaX * unit;
+    if (e.ctrlKey) {
+      // Trackpad pinch arrives as ctrl+wheel.
+      this.zoomAt(Math.exp(dy * C.pinchZoomSpeed), e.clientX, e.clientY);
+      return;
+    }
+    if (dy !== 0) this.zoomAt(Math.exp(dy * C.wheelZoomSpeed), e.clientX, e.clientY);
+    if (dx !== 0) this.goalYaw += dx * C.wheelRotateSpeed;
   };
+
+  private readonly zoomPt = new THREE.Vector3();
+
+  /** Zoom by `factor` (>1 = out), keeping the point under the cursor roughly fixed. */
+  private zoomAt(factor: number, clientX: number, clientY: number): void {
+    const next = clamp(this.goalDistance * factor, C.minDistance, C.maxDistance);
+    const ratio = next / this.goalDistance;
+    if (ratio < 1 && this.groundPoint(clientX, clientY, this.zoomPt)) {
+      // Pull the target towards the cursor when zooming in.
+      const pull = 1 - ratio;
+      this.panBy((this.zoomPt.x - this.goalTarget.x) * pull, (this.zoomPt.z - this.goalTarget.z) * pull, true);
+    }
+    this.goalDistance = next;
+  }
 }
 
 function clamp(v: number, lo: number, hi: number): number {
