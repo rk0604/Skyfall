@@ -4,6 +4,7 @@ import { CONFIG } from './config';
 import { BlobShadowView } from './render/blobShadows';
 import { CameraRig } from './render/cameraRig';
 import { CityEffectsView } from './render/cityEffects';
+import { FacilitiesView } from './render/facilitiesView';
 import { InterceptorView } from './render/interceptorView';
 import { MinimapView } from './render/minimap';
 import { MissileView } from './render/missileView';
@@ -23,6 +24,10 @@ import {
 } from './sim/catalog';
 import { computeCoverageMask, type CoverageRadarInput } from './sim/coverage';
 import type { CoverageWorkerResponse } from './sim/coverageWorker';
+import {
+  powerPlantRadarRefreshMult,
+  powerPlantReloadSpeedMult,
+} from './sim/facilities';
 import { hasRadarDetection } from './sim/los';
 import {
   evaluateRoadSegment,
@@ -44,6 +49,7 @@ import {
   resetToSetup,
   returnToSetupKeepLayout,
   startWave,
+  stepAmbientAirport,
   stepWorld,
   totalAmmoRemaining,
   undoLastRoad,
@@ -135,6 +141,7 @@ async function bootstrap(): Promise<void> {
   const unitIconView = new UnitIconView();
   const interceptorView = new InterceptorView();
   const roadView = new RoadView(terrain);
+  const facilitiesView = new FacilitiesView();
   const cityEffects = new CityEffectsView();
   const blobShadows = new BlobShadowView();
   scene.add(
@@ -143,6 +150,7 @@ async function bootstrap(): Promise<void> {
     unitIconView.mesh,
     interceptorView.group,
     roadView.group,
+    facilitiesView.group,
     cityEffects.group,
     blobShadows.mesh,
   );
@@ -155,6 +163,7 @@ async function bootstrap(): Promise<void> {
   let radarFacingRad = 0; // 0 = North (-Z), rotated in 45° steps with X key
   let selectedUnitId: number | null = null;
   let hoveredMissileId: number | null = null;
+  let hoveredAircraftId: number | null = null;
   let hoverPoint: { x: number; y: number; z: number } | null = null;
   let lastAlpha = 1;
   let seenExplosionId = 0;
@@ -272,6 +281,7 @@ async function bootstrap(): Promise<void> {
 
       if (world.phase === 'setup') {
         hoveredMissileId = null;
+        hoveredAircraftId = null;
         hoverPoint = setupTool.kind === 'select' ? null : pickTerrain(clientX, clientY);
         renderer.domElement.style.cursor =
           setupTool.kind === 'select' && pickUnit(clientX, clientY) ? 'pointer' : '';
@@ -287,14 +297,29 @@ async function bootstrap(): Promise<void> {
         );
         hoveredMissileId = m ? m.id : null;
         if (m) {
+          hoveredAircraftId = null;
           renderer.domElement.style.cursor = 'crosshair';
-        } else if (pickUnit(clientX, clientY)) {
-          renderer.domElement.style.cursor = 'pointer';
         } else {
-          renderer.domElement.style.cursor = '';
+          const ac = facilitiesView.pickTrackedAircraft(
+            clientX,
+            clientY,
+            rig.camera,
+            renderer.domElement,
+            world,
+            lastAlpha,
+          );
+          hoveredAircraftId = ac ? ac.id : null;
+          if (ac) {
+            renderer.domElement.style.cursor = 'not-allowed';
+          } else if (pickUnit(clientX, clientY)) {
+            renderer.domElement.style.cursor = 'pointer';
+          } else {
+            renderer.domElement.style.cursor = '';
+          }
         }
       } else {
         hoveredMissileId = null;
+        hoveredAircraftId = null;
         hoverPoint = null;
         renderer.domElement.style.cursor = '';
       }
@@ -377,6 +402,20 @@ async function bootstrap(): Promise<void> {
         return;
       }
 
+      // Friendly civilian & Rafale aircraft can NEVER be targeted!
+      const friendlyAc = facilitiesView.pickTrackedAircraft(
+        clientX,
+        clientY,
+        rig.camera,
+        renderer.domElement,
+        world,
+        lastAlpha,
+      );
+      if (friendlyAc) {
+        showToast(`${friendlyAc.callsign} — FRIENDLY (weapons hold)`);
+        return;
+      }
+
       const u = pickUnit(clientX, clientY);
       selectedUnitId = u ? u.id : null;
       updateUI();
@@ -440,6 +479,14 @@ async function bootstrap(): Promise<void> {
         <div class="mini-stat">
           <span class="hud-label">Threats</span>
           <strong id="hud-missiles">0 / 0</strong>
+        </div>
+        <div class="mini-stat">
+          <span class="hud-label">Score</span>
+          <strong id="hud-score">0</strong>
+        </div>
+        <div class="mini-stat">
+          <span class="hud-label">Power / Air</span>
+          <strong id="hud-facilities">OK · OK</strong>
         </div>
       </div>
     </div>
@@ -507,6 +554,8 @@ async function bootstrap(): Promise<void> {
   const hudHealthPips = sidebarEl.querySelector<HTMLDivElement>('#hud-health-pips')!;
   const hudAmmo = sidebarEl.querySelector<HTMLElement>('#hud-ammo')!;
   const hudMissiles = sidebarEl.querySelector<HTMLElement>('#hud-missiles')!;
+  const hudScore = sidebarEl.querySelector<HTMLElement>('#hud-score')!;
+  const hudFacilities = sidebarEl.querySelector<HTMLElement>('#hud-facilities')!;
   const hudTime = sidebarEl.querySelector<HTMLSpanElement>('#hud-time')!;
   const hudSeed = sidebarEl.querySelector<HTMLElement>('#hud-seed')!;
   const btnNewMap = sidebarEl.querySelector<HTMLButtonElement>('#btn-new-map')!;
@@ -832,6 +881,7 @@ async function bootstrap(): Promise<void> {
       unitView.sync(world, 0, camDist);
       unitIconView.sync(world, rig.camera, camDist, selectedUnitId);
       roadView.sync(world, 1);
+      facilitiesView.sync(world, 1, 0, rig.camera, camDist);
       missileView.sync(world, 1, rig.camera, camDist, hoveredMissileId);
       interceptorView.sync(world, 1);
       blobShadows.sync(world, 1, camDist);
@@ -1060,6 +1110,28 @@ async function bootstrap(): Promise<void> {
       return;
     }
 
+    const hoveredAc =
+      world.phase === 'wave' && hoveredAircraftId !== null
+        ? world.aircraft.find(
+            (a) => a.id === hoveredAircraftId && a.phase !== 'destroyed' && a.tracked,
+          )
+        : undefined;
+    if (hoveredAc) {
+      const key = `ac:${hoveredAc.id}:${hoveredAc.phase}:${hoveredAc.pos.y.toFixed(0)}:${hoveredAc.speed.toFixed(0)}`;
+      if (key === prevInspectorKey) return;
+      prevInspectorKey = key;
+      inspectorEl.classList.remove('interactive');
+      inspectorEl.innerHTML = `
+        <div class="inspector-title friendly-title">FRIENDLY · ${hoveredAc.callsign}</div>
+        <div class="inspector-row"><span>Status</span><span>${hoveredAc.phase.toUpperCase()}</span></div>
+        <div class="inspector-row"><span>Speed</span><span>${hoveredAc.speed.toFixed(0)} m/s</span></div>
+        <div class="inspector-row"><span>Altitude</span><span>${hoveredAc.pos.y.toFixed(1)} m</span></div>
+        <div class="inspector-foot friendly-foot">IFF FRIENDLY · Cannot be targeted</div>
+      `;
+      inspectorEl.classList.add('visible');
+      return;
+    }
+
     const unit =
       selectedUnitId !== null ? world.units.find((u) => u.id === selectedUnitId) : undefined;
     if (!unit || world.phase === 'won' || world.phase === 'lost') {
@@ -1071,6 +1143,8 @@ async function bootstrap(): Promise<void> {
     }
 
     const canRemove = world.phase === 'setup';
+    const radarRefMult = powerPlantRadarRefreshMult(world.powerPlant);
+    const reloadMult = powerPlantReloadSpeedMult(world.powerPlant);
     if (unit.type === 'radar' && unit.radarDef) {
       const trackingCount =
         world.phase === 'wave'
@@ -1087,7 +1161,8 @@ async function bootstrap(): Promise<void> {
                 ),
             ).length
           : 0;
-      const key = `r:${unit.id}:${world.phase}:${trackingCount}`;
+      const effRefresh = (unit.radarDef.scanIntervalSec * radarRefMult).toFixed(2);
+      const key = `r:${unit.id}:${world.phase}:${trackingCount}:${effRefresh}`;
       if (key === prevInspectorKey) return;
       prevInspectorKey = key;
       inspectorEl.classList.toggle('interactive', canRemove);
@@ -1095,7 +1170,7 @@ async function bootstrap(): Promise<void> {
         <div class="inspector-title radar-title">${unit.radarDef.name} #${unit.id}</div>
         <div class="inspector-row"><span>Range</span><span>${unit.range} m</span></div>
         <div class="inspector-row"><span>Sector FOV</span><span>${unit.fovDeg}°</span></div>
-        <div class="inspector-row"><span>Update Rate</span><span>${unit.radarDef.scanIntervalSec}s</span></div>
+        <div class="inspector-row"><span>Update Rate</span><span>${effRefresh}s${radarRefMult > 1 ? ' (low pwr)' : ''}</span></div>
         <div class="inspector-row"><span>Dish Elevation</span><span>${unit.eyePos.y.toFixed(1)} m</span></div>
         <div class="inspector-row"><span>Tracking</span><span>${world.phase === 'wave' ? `${trackingCount} active` : 'Standby'}</span></div>
         ${canRemove ? `<button class="remove-unit-btn" id="btn-remove-unit" type="button">Remove (Refund $${unit.cost})</button>` : ''}
@@ -1108,7 +1183,7 @@ async function bootstrap(): Promise<void> {
         : 'No road from depot';
       if (world.phase === 'wave') {
         if (unit.resupplyState === 'reloading') {
-          resupplyText = `Reloading (${unit.reloadTimer.toFixed(1)}s)`;
+          resupplyText = `Reloading (${(unit.reloadTimer / Math.max(0.1, reloadMult)).toFixed(1)}s${reloadMult < 1 ? ' low pwr' : ''})`;
         } else if (unit.resupplyState === 'en-route' && truck) {
           const eta = Math.max(1, Math.ceil(truck.remainingDist / CONFIG.resupply.truckSpeed));
           resupplyText = `Truck en route (ETA ${eta}s)`;
@@ -1162,6 +1237,8 @@ async function bootstrap(): Promise<void> {
     hp: -1,
     ammoText: '',
     missilesText: '',
+    scoreText: '',
+    facilitiesText: '',
     timeKey: '',
     graphics: '',
     autoFire: '',
@@ -1208,6 +1285,30 @@ async function bootstrap(): Promise<void> {
     if (hudCache.missilesText !== missilesText) {
       hudCache.missilesText = missilesText;
       hudMissiles.textContent = missilesText;
+    }
+
+    const scoreText = `${world.score}`;
+    if (hudCache.scoreText !== scoreText) {
+      hudCache.scoreText = scoreText;
+      hudScore.textContent = scoreText;
+      hudScore.style.color = world.score < 0 ? '#f87171' : world.score > 0 ? '#4ade80' : '#e2e8f0';
+    }
+
+    const ppLabel =
+      world.powerPlant.hp >= world.powerPlant.maxHp
+        ? 'PWR OK'
+        : world.powerPlant.hp > 0
+          ? 'PWR SLOW'
+          : 'PWR OFF';
+    const rwLabel = world.airport.runwayDamaged ? 'RWY HIT' : 'AIR OK';
+    const facilitiesText = `${ppLabel} · ${rwLabel}`;
+    if (hudCache.facilitiesText !== facilitiesText) {
+      hudCache.facilitiesText = facilitiesText;
+      hudFacilities.textContent = facilitiesText;
+      hudFacilities.style.color =
+        world.powerPlant.hp < world.powerPlant.maxHp || world.airport.runwayDamaged
+          ? '#fbbf24'
+          : '#86efac';
     }
 
     const timeTag = isSetup
@@ -1358,10 +1459,12 @@ async function bootstrap(): Promise<void> {
         ? 'You cleared the wave with the city still standing.'
         : 'Four warheads struck the city. Redo the wave or tweak your radar & launcher positions.';
       outcomeStats.innerHTML = `
+        <div class="stat-box"><span>Final Score</span><strong>${world.score}</strong></div>
         <div class="stat-box"><span>Warheads Stopped</span><strong>${destroyedReal} / ${realThreats.length}</strong></div>
         <div class="stat-box"><span>City Health</span><strong>${hp} / ${CONFIG.city.maxHealth}</strong></div>
-        <div class="stat-box"><span>Interceptors Fired</span><strong>${world.interceptorsFired}</strong></div>
-        <div class="stat-box"><span>Decoys Spared</span><strong>${decoysIgnored} · $${spent} spent</strong></div>
+        <div class="stat-box"><span>Power / Runway</span><strong>${world.powerPlant.hp}/${world.powerPlant.maxHp} · ${world.airport.runwayDamaged ? 'Damaged' : 'Open'}</strong></div>
+        <div class="stat-box"><span>Planes / Airport</span><strong>${world.planesLost} lost · ${world.airportBuildingsLost} bldgs</strong></div>
+        <div class="stat-box"><span>Fired / Spent</span><strong>${world.interceptorsFired} · $${spent} (${decoysIgnored} decoys)</strong></div>
       `;
     }
     hudCache.lastOutcomePhase = world.phase;
@@ -1411,6 +1514,8 @@ async function bootstrap(): Promise<void> {
         accumulator -= fixedDt;
         if (world.phase !== 'wave') break;
       }
+    } else if (world.phase === 'setup') {
+      stepAmbientAirport(world, dtReal);
     }
     const simMs = performance.now() - simStart;
 
@@ -1472,6 +1577,7 @@ async function bootstrap(): Promise<void> {
     unitView.sync(world, dtReal, camDist);
     unitIconView.sync(world, rig.camera, camDist, selectedUnitId);
     roadView.sync(world, lastAlpha);
+    facilitiesView.sync(world, lastAlpha, dtReal, rig.camera, camDist);
     missileView.sync(world, lastAlpha, rig.camera, camDist, hoveredMissileId);
     interceptorView.sync(world, lastAlpha);
     blobShadows.sync(world, lastAlpha, camDist);

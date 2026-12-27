@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { buildS400LauncherModel } from '../models/s400/launcher';
 import { parseVoxBuffer, voxToBufferGeometry } from './voxLoader';
 import { VoxelBuilder } from './voxelModels';
 
@@ -284,51 +285,13 @@ function buildLongLauncher(castShadow: boolean): BuiltUnitRig {
 }
 
 function buildHighLauncher(castShadow: boolean): BuiltUnitRig {
-  // THAAD / vertical-launch S-400 hybrid (inspired by reference image 2 vertical Launch System)
-  const hullGeom = getOrBuild('launcher-high-hull', () => {
-    const b = new VoxelBuilder();
-    addTruckChassis(b, [-1.5, -0.5, 0.5, 1.5], 0x3b4252, 0x4c566a, 4.5, 1.95);
-    b.box(0, 1.2, 0.85, 1.8, 0.6, 1.8, 0x2e3440);
-    // Stabilizing jacks
-    b.box(-1.3, 0.3, 1.4, 0.55, 0.6, 0.4, 0x64748b);
-    b.box(1.3, 0.3, 1.4, 0.55, 0.6, 0.4, 0x64748b);
-    return b.build();
-  });
-
-  const podGeom = getOrBuild('launcher-high', () => {
-    const p = new VoxelBuilder();
-    const tubeCol = 0x5b6478;
-    const trim = 0xc084fc;
-    const offsets: [number, number][] = [
-      [-0.5, 0.45],
-      [0.5, 0.45],
-      [-0.5, -0.45],
-      [0.5, -0.45],
-    ];
-    for (const [ox, oz] of offsets) {
-      p.box(ox, 2.2, oz, 0.56, 4.1, 0.56, tubeCol);
-      p.box(ox, 4.28, oz, 0.5, 0.16, 0.5, trim);
-      p.box(ox, 1.4, oz, 0.62, 0.16, 0.62, 0xe2e8f0);
-      p.box(ox, 3.0, oz, 0.62, 0.16, 0.62, 0xe2e8f0);
-    }
-    return p.build();
-  });
-
-  const mat = getMaterial();
-  const root = new THREE.Group();
-  const hull = new THREE.Mesh(hullGeom, mat);
-  hull.castShadow = castShadow;
-  hull.receiveShadow = castShadow;
-  root.add(hull);
-
-  const pod = new THREE.Group();
-  pod.position.set(0, 1.3, 1.0);
-  pod.rotation.x = 0.14; // steep near-vertical high-altitude launch angle facing north
-  const podMesh = new THREE.Mesh(podGeom, mat);
-  podMesh.castShadow = castShadow;
-  pod.add(podMesh);
-  root.add(pod);
-  return { root };
+  // User's custom high-detail greedy-meshed S-400 5P85SM2 8x8 TEL launcher (elevated for high-alt launch).
+  const s400 = buildS400LauncherModel(castShadow);
+  const tubePack = s400.parts.tubePack;
+  if (tubePack) {
+    tubePack.rotation.x = THREE.MathUtils.degToRad(78);
+  }
+  return { root: s400.root };
 }
 
 // ============================================================================

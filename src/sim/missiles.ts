@@ -14,6 +14,14 @@ export interface MissileRoute {
   readonly totalLength: number;
 }
 
+export type MissileTargetKind =
+  | 'city'
+  | 'bridge'
+  | 'airport-building'
+  | 'runway'
+  | 'plane'
+  | 'power-plant';
+
 export interface Missile {
   readonly id: number;
   readonly routeIndex: number;
@@ -21,8 +29,14 @@ export interface Missile {
   readonly def: ThreatDef;
   readonly spawnTime: number;
   readonly route: MissileRoute;
-  /** Optional bridge edge ID targeted by this missile (when bridges exist). */
+  /** Target category for 7C/7D infrastructure & friendly-plane attacks. */
+  targetKind: MissileTargetKind;
+  /** Optional bridge edge ID targeted by this missile. */
   targetBridgeId?: number;
+  /** Optional airport building ID targeted by this missile. */
+  targetBuildingId?: string;
+  /** Optional friendly aircraft ID hunted by this missile. */
+  targetAircraftId?: number;
   targetPos?: Vec3;
   status: MissileStatus;
   distance: number;
@@ -356,11 +370,24 @@ export interface BridgeTargetSpec {
   readonly pos: Vec3;
 }
 
-/** Create the deterministic wave of threats from catalog definitions (optionally targeting intact bridges). */
+export interface WaveFacilityTargets {
+  readonly bridges?: readonly BridgeTargetSpec[];
+  readonly powerPlantPos?: Vec3;
+  readonly runwayPos?: Vec3;
+  readonly airportBuilding?: { readonly id: string; readonly pos: Vec3 };
+  readonly targetPlane?: boolean;
+}
+
+/** Create the deterministic wave of threats from catalog definitions (targeting city, airport, power plant, planes & bridges). */
 export function createWave(
   terrain?: Terrain,
-  bridgeTargets: readonly BridgeTargetSpec[] = [],
+  targets: readonly BridgeTargetSpec[] | WaveFacilityTargets = [],
 ): Missile[] {
+  const facilityTargets: WaveFacilityTargets = Array.isArray(targets)
+    ? { bridges: targets as readonly BridgeTargetSpec[] }
+    : (targets as WaveFacilityTargets);
+  const bridgeTargets = facilityTargets.bridges ?? [];
+
   const rand = mulberry32(CONFIG.missiles.spawnSeed);
   const count = CONFIG.missiles.count;
   const routes2D = buildWaypointsForTerrain(terrain);
@@ -379,8 +406,19 @@ export function createWave(
 
   const missiles: Missile[] = [];
   let spawnTime: number = CONFIG.missiles.firstSpawnDelay;
-  let bridgeAttackersAssigned = 0;
-  const maxBridgeAttackers = Math.min(2, bridgeTargets.length);
+  let assignedPower = false;
+  let assignedRunway = false;
+  let assignedBuilding = false;
+  let assignedPlane = false;
+  let assignedBridge = false;
+
+  const steerToPoint = (base: [number, number][], tx: number, tz: number): [number, number][] => [
+    base[0],
+    base[1],
+    base[2],
+    [(base[2][0] + tx) * 0.5, Math.min(tz - 90, (base[2][1] + tz) * 0.5)],
+    [tx, tz],
+  ];
 
   for (let i = 0; i < count; i++) {
     const routeIndex = routeOrder[i % routeOrder.length];
@@ -389,31 +427,51 @@ export function createWave(
     const phaseOffset = rand() * Math.PI * 2;
 
     let waypoints = routes2D[routeIndex];
+    let targetKind: MissileTargetKind = 'city';
     let targetBridgeId: number | undefined;
+    let targetBuildingId: string | undefined;
     let targetPos: Vec3 | undefined;
     let overrideTargetY: number | undefined;
 
-    // Assign up to 2 non-decoy mid-wave cruise/evasive missiles to strike intact bridges when present.
-    if (
-      bridgeAttackersAssigned < maxBridgeAttackers &&
-      !def.isDecoy &&
-      (threatId === 'cruise' || threatId === 'evasive') &&
-      i >= 2
-    ) {
-      const bt = bridgeTargets[bridgeAttackersAssigned % bridgeTargets.length];
-      targetBridgeId = bt.edgeId;
-      targetPos = cloneVec3(bt.pos);
-      overrideTargetY = bt.pos.y + 1.0;
-      // Steer final leg from the northern approach smoothly onto the bridge midpoint.
-      const base = routes2D[routeIndex];
-      waypoints = [
-        base[0],
-        base[1],
-        base[2],
-        [(base[2][0] + bt.pos.x) * 0.5, Math.min(bt.pos.z - 80, (base[2][1] + bt.pos.z) * 0.5)],
-        [bt.pos.x, bt.pos.z],
-      ];
-      bridgeAttackersAssigned++;
+    // Keep the majority of warheads (6-7+) aimed at the city while routing 1 each at the
+    // power plant, runway, airport building, friendly aircraft, and an intact bridge (when built).
+    if (!def.isDecoy && i >= 2) {
+      if (!assignedPower && facilityTargets.powerPlantPos && (threatId === 'cruise' || threatId === 'hypersonic')) {
+        assignedPower = true;
+        targetKind = 'power-plant';
+        targetPos = cloneVec3(facilityTargets.powerPlantPos);
+        overrideTargetY = targetPos.y + 8;
+        waypoints = steerToPoint(waypoints, targetPos.x, targetPos.z);
+      } else if (!assignedRunway && facilityTargets.runwayPos && (threatId === 'ballistic' || threatId === 'cruise')) {
+        assignedRunway = true;
+        targetKind = 'runway';
+        targetPos = cloneVec3(facilityTargets.runwayPos);
+        overrideTargetY = targetPos.y + 2;
+        waypoints = steerToPoint(waypoints, targetPos.x, targetPos.z);
+      } else if (!assignedBuilding && facilityTargets.airportBuilding && (threatId === 'cruise' || threatId === 'evasive')) {
+        assignedBuilding = true;
+        targetKind = 'airport-building';
+        targetBuildingId = facilityTargets.airportBuilding.id;
+        targetPos = cloneVec3(facilityTargets.airportBuilding.pos);
+        overrideTargetY = targetPos.y + 6;
+        waypoints = steerToPoint(waypoints, targetPos.x, targetPos.z);
+      } else if (!assignedPlane && facilityTargets.targetPlane && (threatId === 'evasive' || threatId === 'hypersonic')) {
+        assignedPlane = true;
+        targetKind = 'plane';
+        // Flies toward the airport airspace and locks onto an airborne friendly plane once in flight!
+        const ap = CONFIG.airport;
+        targetPos = vec3(ap.x + 40, ap.civilianCruiseAlt, ap.z - 80);
+        overrideTargetY = ap.civilianCruiseAlt;
+        waypoints = steerToPoint(waypoints, ap.x + 40, ap.z - 80);
+      } else if (!assignedBridge && bridgeTargets.length > 0 && (threatId === 'cruise' || threatId === 'evasive')) {
+        assignedBridge = true;
+        const bt = bridgeTargets[0];
+        targetKind = 'bridge';
+        targetBridgeId = bt.edgeId;
+        targetPos = cloneVec3(bt.pos);
+        overrideTargetY = bt.pos.y + 1.0;
+        waypoints = steerToPoint(waypoints, bt.pos.x, bt.pos.z);
+      }
     }
 
     const route = buildRoute(waypoints, def, phaseOffset, terrain, overrideTargetY);
@@ -426,7 +484,9 @@ export function createWave(
       def,
       spawnTime,
       route,
+      targetKind,
       targetBridgeId,
+      targetBuildingId,
       targetPos,
       status: 'pending',
       distance: 0,

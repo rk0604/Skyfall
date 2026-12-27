@@ -521,6 +521,14 @@ body {
   color: #fbbf24;
 }
 
+.friendly-title {
+  color: #2dd4bf;
+}
+
+.friendly-foot {
+  color: #5eead4;
+}
+
 .road-tool-btn {
   border-color: rgba(251, 191, 36, 0.35);
 }

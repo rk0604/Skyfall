@@ -160,14 +160,64 @@ export const CONFIG = {
   },
 
   resupply: {
-    /** Truck driving speed (m/s): 320-640 m road trips take 20-40 seconds. */
-    truckSpeed: 16,
-    /** Time spent reloading a launcher once the truck arrives (seconds). */
+    /** Truck driving speed (m/s): +35% faster (21.6 m/s, ~18-32 s typical trips). */
+    truckSpeed: 21.6,
+    /** Base time spent reloading a launcher once the truck arrives (seconds). */
     reloadTimeSec: 6.0,
     /** Delay before dispatching a replacement truck if one is destroyed (seconds). */
     truckRespawnDelaySec: 4.0,
     /** Radius within which explosions/impacts destroy a resupply truck (meters). */
     truckHitRadius: 16,
+  },
+
+  /** 7D Airport (runway, terminal, tower, hangars, civilian airliners & Rafale patrols). */
+  airport: {
+    x: 315,
+    z: 865,
+    groundY: 8,
+    runwayZ: 880,
+    runwayStartX: 242,
+    runwayEndX: 388,
+    runwayWidth: 18,
+    runwayHitRadius: 24,
+    buildings: [
+      { id: 'terminal', name: 'Airport Terminal', x: 315, z: 840, hitRadius: 18 },
+      { id: 'tower', name: 'Control Tower', x: 364, z: 840, hitRadius: 13 },
+      { id: 'hangars', name: 'Aircraft Hangars', x: 266, z: 840, hitRadius: 18 },
+    ],
+    civilianSpeed: 54,
+    civilianCruiseAlt: 66,
+    rafaleSpeed: 82,
+    rafaleCruiseAlt: 82,
+    planeHitRadius: 9.0,
+  },
+
+  /** 7D Power Plant (damage slows radar refresh & launcher reload). */
+  powerPlant: {
+    x: 660,
+    z: 865,
+    groundY: 8,
+    hitRadius: 26,
+    maxHealth: 2,
+    /** Radar scan interval multiplier when damaged (1 hit) or offline (0 HP). */
+    damagedRadarRefreshMult: 2.2,
+    offlineRadarRefreshMult: 3.4,
+    /** Launcher reload speed multiplier when damaged or offline. */
+    damagedReloadSpeedMult: 0.5,
+    offlineReloadSpeedMult: 0.3,
+  },
+
+  /** 7D Score table (intercepts add, infrastructure & civilian losses deduct). */
+  scoring: {
+    interceptReal: 150,
+    decoyWasted: -50,
+    cityHit: -400,
+    planeLost: -300,
+    powerPlantHit: -250,
+    runwayHit: -200,
+    airportBuildingHit: -150,
+    bridgeDestroyed: -100,
+    truckDestroyed: -75,
   },
 
   camera: {
@@ -239,7 +289,7 @@ export const CONFIG = {
   },
 
   missiles: {
-    count: 12,
+    count: 14,
     /** Base cruise speed in meters per second. */
     speed: 64,
     /** Standard low cruise altitude (clears jungle canopy while hidden by mountain ridges). */
@@ -481,9 +531,9 @@ export const CONFIG = {
       trailHeadHex: 0x38bdf8,
     },
     high: {
-      name: 'High-Altitude (THAAD)',
+      name: 'High-Altitude (S-400)',
       shortName: 'High-Alt',
-      description: 'High-speed, 160 m ceiling battery built to intercept high ballistic arcs.',
+      description: 'Heavy 8x8 S-400 TEL battery with 160 m ceiling built to intercept high ballistic arcs.',
       hotkey: '3',
       modelId: 'ic-high',
       launcherModelId: 'launcher-high',
@@ -497,7 +547,7 @@ export const CONFIG = {
       hitRadius: 3.1,
       maxFlightTime: 9.8,
       modelScale: 5.6,
-      launcherScale: 3.6,
+      launcherScale: 1.45,
       colorHex: 0xc084fc,
       trailHeadHex: 0xc084fc,
     },

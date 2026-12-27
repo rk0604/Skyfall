@@ -157,6 +157,27 @@ export class MinimapView {
     ctx.fillRect(cx - 4, cz - 4, 8, 8);
     ctx.strokeRect(cx - 4, cz - 4, 8, 8);
 
+    // Airport runway & Power Plant markers
+    const rw0x = CONFIG.airport.runwayStartX * sx;
+    const rw1x = CONFIG.airport.runwayEndX * sx;
+    const rwy = CONFIG.airport.runwayZ * sz;
+    ctx.strokeStyle = world.airport.runwayDamaged ? '#ef4444' : '#e2e8f0';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(rw0x, rwy);
+    ctx.lineTo(rw1x, rwy);
+    ctx.stroke();
+
+    const ppx = CONFIG.powerPlant.x * sx;
+    const ppz = CONFIG.powerPlant.z * sz;
+    ctx.fillStyle =
+      world.powerPlant.hp <= 0
+        ? '#ef4444'
+        : world.powerPlant.hp < world.powerPlant.maxHp
+          ? '#f59e0b'
+          : '#38bdf8';
+    ctx.fillRect(ppx - 3.5, ppz - 3.5, 7, 7);
+
     // Placed road & bridge network
     for (const edge of world.roadGraph.edges) {
       const na = getNodeById(world.roadGraph, edge.a);
@@ -188,6 +209,17 @@ export class MinimapView {
     for (const tr of world.trucks) {
       if (tr.status !== 'en-route' && tr.status !== 'reloading' && tr.status !== 'returning') continue;
       ctx.fillRect(tr.pos.x * sx - 2, tr.pos.z * sz - 2, 4, 4);
+    }
+
+    // Radar-tracked friendly civilian & Rafale aircraft (teal/green)
+    for (const ac of world.aircraft) {
+      if (ac.phase === 'destroyed' || !ac.tracked) continue;
+      const ax = ac.pos.x * sx;
+      const az = ac.pos.z * sz;
+      ctx.fillStyle = ac.kind === 'rafale' ? '#4ade80' : '#2dd4bf';
+      ctx.beginPath();
+      ctx.arc(ax, az, 2.8, 0, Math.PI * 2);
+      ctx.fill();
     }
 
     // Placed radars & launchers

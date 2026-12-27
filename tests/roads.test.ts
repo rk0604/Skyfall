@@ -90,7 +90,7 @@ describe('7C roads, bridges, cached pathfinding, resupply & airspace ceiling', (
     const w = createWorld(t);
 
     placeUnit(w, 'radar', 500, 740, 'search');
-    const launcher = placeUnit(w, 'launcher', 500, 460, 'long')!;
+    const launcher = placeUnit(w, 'launcher', 500, 340, 'long')!;
     expect(launcher.hasRoadRoute).toBe(false);
 
     // Start wave with no road -> empty launcher gets no resupply.
@@ -106,17 +106,17 @@ describe('7C roads, bridges, cached pathfinding, resupply & airspace ceiling', (
     expect(launcher.resupplyState).toBe('no-route');
     expect(w.trucks.length).toBe(0);
 
-    // Build road + bridge mid-wave from Depot (500, 812) -> (500, 650) -> across river -> (500, 465)!
+    // Build road + bridge mid-wave from Depot (500, 812) -> (500, 650) -> across river -> (500, 345)!
     const budgetBefore = w.budget;
     const seg1 = placeRoadSegment(w, 500, 812, 500, 650);
-    const seg2 = placeRoadSegment(w, 500, 650, 500, 465);
+    const seg2 = placeRoadSegment(w, 500, 650, 500, 345);
     expect(seg1.ok).toBe(true);
     expect(seg2.ok).toBe(true);
     expect(seg2.bridgeCount).toBe(1);
     expect(w.budget).toBe(budgetBefore - seg1.cost - seg2.cost);
     expect(w.routeRecomputeCount).toBe(recomputesBefore + 2);
     expect(launcher.hasRoadRoute).toBe(true);
-    // ~352 m trip at 16 m/s = ~22 seconds (inside 20-40 s target!)
+    // ~472 m trip at 21.6 m/s (+35% faster truck) = ~21.8 seconds (inside 20-40 s target!)
     expect(launcher.estimatedTripSec).toBeGreaterThanOrEqual(20);
     expect(launcher.estimatedTripSec).toBeLessThanOrEqual(40);
   });

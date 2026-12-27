@@ -10,7 +10,24 @@ import {
 } from './catalog';
 import { segmentHitsTerrain, sweptSphereHit } from './collision';
 import { hasRadarDetection } from './los';
-import { createWave, sampleRoute, type BridgeTargetSpec, type Missile } from './missiles';
+import {
+  createWave,
+  sampleRoute,
+  type BridgeTargetSpec,
+  type Missile,
+  type WaveFacilityTargets,
+} from './missiles';
+import {
+  createAirportFleet,
+  createAirportState,
+  createPowerPlantState,
+  powerPlantRadarRefreshMult,
+  powerPlantReloadSpeedMult,
+  stepAirportFleet,
+  type AirportState,
+  type FriendlyAircraft,
+  type PowerPlantState,
+} from './facilities';
 import { mulberry32 } from './rng';
 import {
   bridgeMidpoint,
@@ -153,11 +170,21 @@ export interface SimWorld {
   nextTruckId: number;
   bridgesDestroyed: number;
   trucksDestroyed: number;
+  /** 7D Airport, Power Plant, Friendly Aircraft (never targetable!), and Score. */
+  airport: AirportState;
+  powerPlant: PowerPlantState;
+  aircraft: FriendlyAircraft[];
+  score: number;
+  planesLost: number;
+  airportBuildingsLost: number;
 }
 
 export function createWorld(terrain: Terrain): SimWorld {
   const roadGraph = createRoadGraph(terrain);
   const roadTree = computeShortestPathTree(roadGraph);
+  const airport = createAirportState(terrain);
+  const powerPlant = createPowerPlantState();
+  const aircraft = createAirportFleet(terrain);
   return {
     terrain,
     phase: 'setup',
@@ -188,6 +215,12 @@ export function createWorld(terrain: Terrain): SimWorld {
     nextTruckId: 1,
     bridgesDestroyed: 0,
     trucksDestroyed: 0,
+    airport,
+    powerPlant,
+    aircraft,
+    score: 0,
+    planesLost: 0,
+    airportBuildingsLost: 0,
   };
 }
 
@@ -347,6 +380,7 @@ export function destroyBridge(world: SimWorld, edgeId: number): boolean {
   const edge = destroyBridgeEdge(world.roadGraph, edgeId);
   if (!edge) return false;
   world.bridgesDestroyed += 1;
+  world.score += CONFIG.scoring.bridgeDestroyed;
   const mid = bridgeMidpoint(world.roadGraph, edge);
   pushExplosion(world, mid, 'city');
 
@@ -370,6 +404,7 @@ export function destroyTruck(world: SimWorld, truckId: number): boolean {
   if (!truck || truck.status === 'destroyed' || truck.status === 'done') return false;
   truck.status = 'destroyed';
   world.trucksDestroyed += 1;
+  world.score += CONFIG.scoring.truckDestroyed;
   pushExplosion(world, truck.pos, 'intercept');
 
   const launcher = world.units.find((u) => u.id === truck.targetLauncherId);
@@ -382,6 +417,32 @@ export function destroyTruck(world: SimWorld, truckId: number): boolean {
     }
   }
   return true;
+}
+
+/** Damage the airport runway (stops all takeoffs & landings) and deduct score. */
+export function damageRunway(world: SimWorld): void {
+  if (!world.airport.runwayDamaged) {
+    world.airport.runwayDamaged = true;
+    world.score += CONFIG.scoring.runwayHit;
+  }
+  pushExplosion(world, world.airport.runwayPos, 'city');
+}
+
+/** Damage the power plant (slows radar refresh & launcher reload) and deduct score. */
+export function damagePowerPlant(world: SimWorld): void {
+  if (world.powerPlant.hp > 0) {
+    world.powerPlant.hp -= 1;
+    world.score += CONFIG.scoring.powerPlantHit;
+  }
+  pushExplosion(world, world.powerPlant.pos, 'city');
+}
+
+/** Advance airport civilian & Rafale aircraft during setup so the airfield is alive pre-wave. */
+export function stepAmbientAirport(world: SimWorld, dt: number): void {
+  if (world.phase !== 'setup') return;
+  stepAirportFleet(world.aircraft, world.airport, world.terrain, dt, (pos) =>
+    isPositionTracked(world, pos),
+  );
 }
 
 /**
@@ -418,6 +479,12 @@ export function canPlaceUnit(
   }
   if (biome === BIOME.JUNGLE_CANOPY) {
     return { ok: false, reason: 'Dense jungle — place in a clearing' };
+  }
+  if (biome === BIOME.AIRPORT_PAD) {
+    return { ok: false, reason: 'Reserved for airport & runway' };
+  }
+  if (biome === BIOME.POWER_PAD) {
+    return { ok: false, reason: 'Reserved for power plant' };
   }
 
   const cityDist = Math.hypot(x - CONFIG.city.x, z - CONFIG.city.z);
@@ -534,20 +601,37 @@ export function startWave(world: SimWorld): boolean {
   repairAllBridges(world.roadGraph);
   syncRoadRouteCache(world);
 
+  world.airport = createAirportState(world.terrain);
+  world.powerPlant = createPowerPlantState();
+  world.aircraft = createAirportFleet(world.terrain);
+
   const bridgeTargets: BridgeTargetSpec[] = getIntactBridges(world.roadGraph).map((b) => ({
     edgeId: b.id,
     pos: bridgeMidpoint(world.roadGraph, b),
   }));
+  const facilityTargets: WaveFacilityTargets = {
+    bridges: bridgeTargets,
+    powerPlantPos: world.powerPlant.pos,
+    runwayPos: world.airport.runwayPos,
+    airportBuilding: {
+      id: world.airport.buildings[0].id,
+      pos: world.airport.buildings[0].pos,
+    },
+    targetPlane: true,
+  };
 
   world.phase = 'wave';
   world.time = 0;
   world.cityHits = 0;
   world.bridgesDestroyed = 0;
   world.trucksDestroyed = 0;
+  world.score = 0;
+  world.planesLost = 0;
+  world.airportBuildingsLost = 0;
   world.paused = false;
   world.autoFireTimer = 0;
   world.rng = mulberry32(CONFIG.missiles.spawnSeed + 99);
-  world.missiles = createWave(world.terrain, bridgeTargets);
+  world.missiles = createWave(world.terrain, facilityTargets);
   world.interceptors = [];
   world.interceptorsFired = 0;
   world.explosions = [];
@@ -582,6 +666,12 @@ export function returnToSetupKeepLayout(world: SimWorld): void {
   world.cityHits = 0;
   world.bridgesDestroyed = 0;
   world.trucksDestroyed = 0;
+  world.score = 0;
+  world.planesLost = 0;
+  world.airportBuildingsLost = 0;
+  world.airport = createAirportState(world.terrain);
+  world.powerPlant = createPowerPlantState();
+  world.aircraft = createAirportFleet(world.terrain);
   world.missiles = createWave(world.terrain);
   world.interceptors = [];
   world.interceptorsFired = 0;
@@ -611,6 +701,12 @@ export function resetToSetup(world: SimWorld): void {
   world.cityHits = 0;
   world.bridgesDestroyed = 0;
   world.trucksDestroyed = 0;
+  world.score = 0;
+  world.planesLost = 0;
+  world.airportBuildingsLost = 0;
+  world.airport = createAirportState(world.terrain);
+  world.powerPlant = createPowerPlantState();
+  world.aircraft = createAirportFleet(world.terrain);
   world.missiles = createWave(world.terrain);
   world.interceptors = [];
   world.interceptorsFired = 0;
@@ -677,7 +773,12 @@ function evaluateRadarTracking(
     }
   }
 
-  return { tracked, scanIntervalSec: bestScan, decoyRevealMult: bestReveal };
+  const refreshMult = powerPlantRadarRefreshMult(world.powerPlant);
+  return {
+    tracked,
+    scanIntervalSec: Number.isFinite(bestScan) ? bestScan * refreshMult : Infinity,
+    decoyRevealMult: bestReveal,
+  };
 }
 
 export function isPositionTracked(world: SimWorld, pos: Vec3): boolean {
@@ -950,7 +1051,8 @@ function stepResupply(world: SimWorld, dt: number): void {
 
     if (truck.status === 'reloading') {
       const launcher = world.units.find((u) => u.id === truck.targetLauncherId);
-      truck.reloadTimer = Math.max(0, truck.reloadTimer - dt);
+      const reloadRate = powerPlantReloadSpeedMult(world.powerPlant);
+      truck.reloadTimer = Math.max(0, truck.reloadTimer - dt * reloadRate);
       if (launcher) {
         launcher.reloadTimer = truck.reloadTimer;
         launcher.resupplyState = 'reloading';
@@ -1038,7 +1140,13 @@ export function stepWorld(world: SimWorld, dt: number): void {
   const maxAlt = CONFIG.airspace.maxAltitude;
   const maxMissileTrail = CONFIG.missiles.trailPoints;
 
-  // 1. Advance incoming threats, evasive jinks, radar tracking, city & bridge impacts.
+  // 0. Advance friendly airport traffic (civilian planes + Rafale patrols).
+  // Friendly aircraft are tracked on radar as friendly and can NEVER be targeted.
+  stepAirportFleet(world.aircraft, world.airport, world.terrain, dt, (pos) =>
+    isPositionTracked(world, pos),
+  );
+
+  // 1. Advance incoming threats, evasive jinks, radar tracking, city/facility/plane impacts.
   for (const m of world.missiles) {
     if (m.status === 'impacted' || m.status === 'destroyed') {
       m.tracked = false;
@@ -1080,20 +1188,62 @@ export function stepWorld(world: SimWorld, dt: number): void {
       m.dodgeTimeLeft = Math.max(0, m.dodgeTimeLeft - dt);
     }
 
-    m.distance += m.speed * dt;
-    const reachedEnd = m.distance >= m.route.totalLength;
-    const s = sampleRoute(m.route, Math.min(m.distance, m.route.totalLength));
+    let actualX: number;
+    let actualY: number;
+    let actualZ: number;
+    let reachedEnd = false;
 
-    const distRemaining = Math.max(0, m.route.totalLength - m.distance);
-    const diveFade = Math.min(1, distRemaining / (CONFIG.missiles.diveStartDistance * 1.4));
-    const actualX = s.pos.x + m.dodgeOffset.x * diveFade;
-    const actualZ = s.pos.z + m.dodgeOffset.z * diveFade;
-    let actualY = s.pos.y + m.dodgeOffset.y * diveFade;
+    // Anti-air missiles hunting a friendly plane steer smoothly toward an airborne aircraft!
+    let huntedPlane: FriendlyAircraft | null = null;
+    if (m.targetKind === 'plane') {
+      if (m.targetAircraftId !== undefined) {
+        const cur = world.aircraft.find((a) => a.id === m.targetAircraftId);
+        if (cur && (cur.phase === 'takeoff' || cur.phase === 'cruise' || cur.phase === 'approach')) {
+          huntedPlane = cur;
+        }
+      }
+      if (!huntedPlane) {
+        // Lock onto closest airborne civilian or Rafale flight once approaching mid-map.
+        let bestD = Infinity;
+        for (const a of world.aircraft) {
+          if (a.phase !== 'takeoff' && a.phase !== 'cruise' && a.phase !== 'approach') continue;
+          const d = distVec3(m.pos, a.pos);
+          if (d < bestD) {
+            bestD = d;
+            huntedPlane = a;
+          }
+        }
+        if (huntedPlane) m.targetAircraftId = huntedPlane.id;
+      }
+    }
+
+    if (huntedPlane && m.distance > 220) {
+      const toPlane = subVec3(huntedPlane.pos, m.pos);
+      const desired = distVec3(huntedPlane.pos, m.pos) > 1e-4 ? normalizeVec3(toPlane) : m.dir;
+      const steered = steerDirection(m.dir, desired, 2.2 * dt);
+      actualX = m.pos.x + steered.x * m.speed * dt;
+      actualY = m.pos.y + steered.y * m.speed * dt;
+      actualZ = m.pos.z + steered.z * m.speed * dt;
+      m.distance += m.speed * dt;
+      // If fuel/flight stretches far past normal route without hitting, expire cleanly.
+      if (m.distance > m.route.totalLength * 1.85) reachedEnd = true;
+    } else {
+      m.distance += m.speed * dt;
+      reachedEnd = m.distance >= m.route.totalLength;
+      const s = sampleRoute(m.route, Math.min(m.distance, m.route.totalLength));
+
+      const distRemaining = Math.max(0, m.route.totalLength - m.distance);
+      const diveFade = Math.min(1, distRemaining / (CONFIG.missiles.diveStartDistance * 1.4));
+      actualX = s.pos.x + m.dodgeOffset.x * diveFade;
+      actualZ = s.pos.z + m.dodgeOffset.z * diveFade;
+      actualY = s.pos.y + m.dodgeOffset.y * diveFade;
+    }
 
     const endTargetX = m.targetPos ? m.targetPos.x : city.x;
     const endTargetZ = m.targetPos ? m.targetPos.z : city.z;
     const dTargetHoriz = Math.hypot(actualX - endTargetX, actualZ - endTargetZ);
     if (
+      !huntedPlane &&
       dTargetHoriz >= city.hitRadius &&
       actualX >= 0 &&
       actualX < world.terrain.width &&
@@ -1109,15 +1259,39 @@ export function stepWorld(world: SimWorld, dt: number): void {
 
     m.pos = vec3(actualX, actualY, actualZ);
     const moveVec = subVec3(m.pos, m.prevPos);
-    m.dir = distSqVec3(m.pos, m.prevPos) > 1e-8 ? normalizeVec3(moveVec) : s.dir;
+    m.dir = distSqVec3(m.pos, m.prevPos) > 1e-8 ? normalizeVec3(moveVec) : m.dir;
 
     m.history.push(cloneVec3(m.pos));
     if (m.history.length > maxMissileTrail) {
       m.history.shift();
     }
 
-    // Check impact against targeted bridge (if this missile is attacking a bridge).
-    if (m.targetBridgeId !== undefined && m.targetPos) {
+    // Check swept collision against any friendly aircraft in flight!
+    let hitPlane: FriendlyAircraft | null = null;
+    if (m.def.damage > 0) {
+      for (const ac of world.aircraft) {
+        if (ac.phase === 'destroyed') continue;
+        const hitR = CONFIG.airport.planeHitRadius + m.def.hitRadius;
+        const hitRes = sweptSphereHit(m.prevPos, m.pos, ac.prevPos, ac.pos, hitR);
+        if (hitRes.hit) {
+          hitPlane = ac;
+          break;
+        }
+      }
+    }
+    if (hitPlane) {
+      hitPlane.phase = 'destroyed';
+      hitPlane.tracked = false;
+      world.planesLost += 1;
+      world.score += CONFIG.scoring.planeLost;
+      m.status = 'impacted';
+      m.tracked = false;
+      pushExplosion(world, hitPlane.pos, 'city');
+      continue;
+    }
+
+    // Check target-specific impacts (bridge, power plant, runway, airport building, or city).
+    if (m.targetKind === 'bridge' && m.targetBridgeId !== undefined && m.targetPos) {
       const dBridge = distVec3(m.pos, m.targetPos);
       if (reachedEnd || dBridge <= CONFIG.roads.bridgeHitRadius) {
         m.status = 'impacted';
@@ -1125,7 +1299,6 @@ export function stepWorld(world: SimWorld, dt: number): void {
         if (m.def.damage > 0) {
           const destroyed = destroyBridge(world, m.targetBridgeId);
           if (!destroyed) pushExplosion(world, m.pos, 'intercept');
-          // Blast destroys any truck caught near the bridge impact.
           for (const tr of world.trucks) {
             if (
               (tr.status === 'en-route' || tr.status === 'reloading' || tr.status === 'returning') &&
@@ -1139,8 +1312,52 @@ export function stepWorld(world: SimWorld, dt: number): void {
         }
         continue;
       }
+    } else if (m.targetKind === 'power-plant' && m.targetPos) {
+      const dPP = distVec3(m.pos, m.targetPos);
+      if (reachedEnd || dPP <= world.powerPlant.hitRadius) {
+        m.status = 'impacted';
+        m.tracked = false;
+        if (m.def.damage > 0) damagePowerPlant(world);
+        else pushExplosion(world, m.pos, 'dud');
+        continue;
+      }
+    } else if (m.targetKind === 'runway' && m.targetPos) {
+      const dRw = distVec3(m.pos, m.targetPos);
+      if (reachedEnd || dRw <= world.airport.runwayHitRadius) {
+        m.status = 'impacted';
+        m.tracked = false;
+        if (m.def.damage > 0) damageRunway(world);
+        else pushExplosion(world, m.pos, 'dud');
+        continue;
+      }
+    } else if (m.targetKind === 'airport-building' && m.targetPos) {
+      const bld = world.airport.buildings.find((b) => b.id === m.targetBuildingId) ?? world.airport.buildings[0];
+      const dBld = distVec3(m.pos, bld.pos);
+      if (reachedEnd || dBld <= bld.hitRadius) {
+        m.status = 'impacted';
+        m.tracked = false;
+        if (m.def.damage > 0) {
+          if (!bld.destroyed) {
+            bld.destroyed = true;
+            world.airportBuildingsLost += 1;
+            world.score += CONFIG.scoring.airportBuildingHit;
+          }
+          pushExplosion(world, bld.pos, 'city');
+        } else {
+          pushExplosion(world, m.pos, 'dud');
+        }
+        continue;
+      }
+    } else if (m.targetKind === 'plane') {
+      if (reachedEnd) {
+        // Missed airborne plane -> impact airport runway/apron cleanly.
+        m.status = 'impacted';
+        m.tracked = false;
+        pushExplosion(world, m.pos, 'intercept');
+        continue;
+      }
     } else {
-      // Standard city impact check.
+      // Standard city impact check (city health still decides win or loss!).
       const dx = m.pos.x - city.x;
       const dz = m.pos.z - city.z;
       const dy = m.pos.y - CONFIG.missiles.targetY;
@@ -1152,6 +1369,7 @@ export function stepWorld(world: SimWorld, dt: number): void {
         m.tracked = false;
         if (m.def.damage > 0) {
           world.cityHits += m.def.damage;
+          world.score += CONFIG.scoring.cityHit;
           pushExplosion(world, m.pos, 'city');
         } else {
           pushExplosion(world, m.pos, 'dud');
@@ -1299,6 +1517,9 @@ export function stepWorld(world: SimWorld, dt: number): void {
       hitMissile.tracked = false;
       ic.status = 'detonated';
       ic.pos = cloneVec3(hitPoint);
+      world.score += hitMissile.def.isDecoy
+        ? CONFIG.scoring.decoyWasted
+        : CONFIG.scoring.interceptReal;
       pushExplosion(world, hitPoint, hitMissile.def.isDecoy ? 'dud' : 'intercept');
       continue;
     }
