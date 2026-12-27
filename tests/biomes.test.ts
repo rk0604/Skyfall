@@ -6,14 +6,14 @@ import { BIOME, biomeAt, generateTerrain, heightAt, losHeightAt } from '../src/s
 import { vec3 } from '../src/sim/vec3';
 import { canPlaceUnit, createWorld, placeUnit, startWave, stepWorld } from '../src/sim/world';
 
-describe('unified 1000x1000 m tri-biome landscape (Mountains, Jungle, Beach)', () => {
-  it('scales map to 1000x1000 m (2 m blocks) with all three biomes and instanced props', () => {
+describe('unified 4000x4000 m tri-biome landscape (Mountains, Jungle, Beach)', () => {
+  it('scales map to 4000x4000 m (4 m blocks) with all three biomes and instanced props', () => {
     const t = generateTerrain();
-    expect(t.width).toBe(1000);
-    expect(t.depth).toBe(1000);
-    expect(t.cellSize).toBe(2);
-    expect(t.gridWidth).toBe(500);
-    expect(t.gridDepth).toBe(500);
+    expect(t.width).toBe(4000);
+    expect(t.depth).toBe(4000);
+    expect(t.cellSize).toBe(4);
+    expect(t.gridWidth).toBe(1000);
+    expect(t.gridDepth).toBe(1000);
 
     const counts = new Map<number, number>();
     for (let i = 0; i < t.biomes.length; i++) {
@@ -33,10 +33,11 @@ describe('unified 1000x1000 m tri-biome landscape (Mountains, Jungle, Beach)', (
     const t = generateTerrain();
     const w = createWorld(t);
 
+    const s = t.width / 1000;
     let canopyX = -1;
     let canopyZ = -1;
-    for (let z = 200; z < 620 && canopyX < 0; z += 4) {
-      for (let x = 420; x < 640; x += 4) {
+    for (let z = 200 * s; z < 620 * s && canopyX < 0; z += 4 * s) {
+      for (let x = 420 * s; x < 640 * s; x += 4 * s) {
         if (biomeAt(t, x, z) === BIOME.JUNGLE_CANOPY) {
           canopyX = x;
           canopyZ = z;
@@ -52,17 +53,18 @@ describe('unified 1000x1000 m tri-biome landscape (Mountains, Jungle, Beach)', (
     const clearing = CONFIG.terrain.jungleClearings[2];
     expect(canPlaceUnit(w, 'radar', clearing.x, clearing.z, 'mobile').ok).toBe(true);
 
-    const seaCheck = canPlaceUnit(w, 'radar', 900, 350, 'mobile');
+    const seaCheck = canPlaceUnit(w, 'radar', 900 * s, 350 * s, 'mobile');
     expect(seaCheck.ok).toBe(false);
     expect(seaCheck.reason).toContain('sea');
   });
 
   it('uses jungle tree canopy to occlude radar LOS to low threats', () => {
     const t = generateTerrain();
+    const s = t.width / 1000;
 
     let found = false;
-    for (let z = 200; z < 620 && !found; z += 4) {
-      for (let x = 420; x < 640; x += 4) {
+    for (let z = 200 * s; z < 620 * s && !found; z += 4 * s) {
+      for (let x = 420 * s; x < 640 * s; x += 4 * s) {
         if (biomeAt(t, x, z) === BIOME.JUNGLE_CANOPY) {
           expect(losHeightAt(t, x, z)).toBe(heightAt(t, x, z) + CONFIG.terrain.jungleCanopyHeight);
           found = true;
@@ -74,22 +76,23 @@ describe('unified 1000x1000 m tri-biome landscape (Mountains, Jungle, Beach)', (
 
     const clearing = CONFIG.terrain.jungleClearings[2];
     const lowRadarEye = vec3(clearing.x, heightAt(t, clearing.x, clearing.z) + 12, clearing.z);
-    // Low target across jungle canopy at y = 26 -> blocked by canopy (~36m)!
-    expect(hasLineOfSight(t, lowRadarEye, vec3(500, 26, 220), 420)).toBe(false);
-    // High target well above canopy (y = 120) -> clear!
-    expect(hasLineOfSight(t, lowRadarEye, vec3(500, 120, 220), 420)).toBe(true);
+    // Low target across jungle canopy -> blocked by canopy!
+    expect(hasLineOfSight(t, lowRadarEye, vec3(500 * s, 34, 220 * s), 420 * s)).toBe(false);
+    // High target well above canopy -> clear!
+    expect(hasLineOfSight(t, lowRadarEye, vec3(500 * s, 200, 220 * s), 420 * s)).toBe(true);
   });
 
   it('delays detection on low sea-skimming threats over ocean wave clutter and encodes clutter in coverage mask', () => {
     const t = generateTerrain();
     const w = createWorld(t);
+    const s = t.width / 1000;
 
     // Place a Search radar on the coastal bluff overlooking the eastern ocean.
-    const radar = placeUnit(w, 'radar', 674, 686, 'search')!;
+    const radar = placeUnit(w, 'radar', 674 * s, 686 * s, 'search')!;
     expect(radar).not.toBeNull();
 
-    // Coverage mask at low flight altitude (32 m < 40 m clutter ceiling) marks open sea cells as 128.
-    const mask = computeCoverageMask(t, [{ eyePos: radar.eyePos, range: radar.range }], 32);
+    // Coverage mask at low flight altitude (< seaClutterMaxAlt) marks open sea cells as 128.
+    const mask = computeCoverageMask(t, [{ eyePos: radar.eyePos, range: radar.range }], CONFIG.terrain.seaClutterMaxAlt - 12);
     let seaClutterCells = 0;
     let clearCells = 0;
     for (let i = 0; i < mask.length; i++) {

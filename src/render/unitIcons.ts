@@ -266,8 +266,10 @@ export class UnitIconView {
     let idx = 0;
     const baseScale = Math.max(16, cameraDistance * 0.036);
 
+    const iconLift = CONFIG.terrain.width >= 3000 ? 75 : 36;
+    const unitLift = CONFIG.terrain.width >= 3000 ? 45 : 18;
     // 1. City marker icon
-    this.dummy.position.set(CONFIG.city.x, CONFIG.terrain.cityGroundHeight + 36, CONFIG.city.z);
+    this.dummy.position.set(CONFIG.city.x, CONFIG.terrain.cityGroundHeight + iconLift, CONFIG.city.z);
     this.dummy.quaternion.copy(camera.quaternion);
     this.dummy.scale.setScalar(baseScale * 1.15);
     this.dummy.updateMatrix();
@@ -284,7 +286,7 @@ export class UnitIconView {
       const isEmptyNoRoute = u.type === 'launcher' && u.ammo === 0 && u.resupplyState === 'no-route';
       const isResupplying =
         u.type === 'launcher' && (u.resupplyState === 'en-route' || u.resupplyState === 'reloading');
-      this.dummy.position.set(u.pos.x, u.pos.y + 18, u.pos.z);
+      this.dummy.position.set(u.pos.x, u.pos.y + unitLift, u.pos.z);
       this.dummy.quaternion.copy(camera.quaternion);
       this.dummy.scale.setScalar(isSelected ? baseScale * 1.25 : baseScale);
       this.dummy.updateMatrix();

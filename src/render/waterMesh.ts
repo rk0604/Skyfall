@@ -38,15 +38,17 @@ export function buildRiverWaterMesh(terrain: Terrain): RiverWaterMesh {
       const nx = -tz / len;
       const nz = tx / len;
 
-      // Tuck ribbon slightly inside the 6 m voxel banks (+5 m margin) so jagged voxel edges clip cleanly.
-      const halfW = p.width * 0.5 + 5.0;
+      // Tuck ribbon slightly inside the voxel banks so jagged voxel edges clip cleanly.
+      const bankTuck = terrain.cellSize >= 4 ? 10.0 : 5.0;
+      const uvTile = terrain.cellSize >= 4 ? 110 : 34;
+      const halfW = p.width * 0.5 + bankTuck;
       const lx = p.x - nx * halfW;
       const lz = p.z - nz * halfW;
       const rx = p.x + nx * halfW;
       const rz = p.z + nz * halfW;
 
       positions.push(lx, waterY, lz, rx, waterY, rz);
-      uvs.push(0, cumDist / 34, 1, cumDist / 34);
+      uvs.push(0, cumDist / uvTile, 1, cumDist / uvTile);
       progress.push(p.t, p.t);
 
       if (i < pts.length - 1) {

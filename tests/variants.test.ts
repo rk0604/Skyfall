@@ -35,9 +35,10 @@ describe('6B data-driven variants', () => {
   it('allows placing multiple radars within budget (e.g. two Fire Control radars)', () => {
     const t = generateTerrain();
     const w = createWorld(t);
+    const s = t.width / 1000;
 
-    const r1 = placeUnit(w, 'radar', 306, 686, 'fire-control', -0.4);
-    const r2 = placeUnit(w, 'radar', 520, 708, 'fire-control', 0.4);
+    const r1 = placeUnit(w, 'radar', 306 * s, 686 * s, 'fire-control', -0.4);
+    const r2 = placeUnit(w, 'radar', 520 * s, 708 * s, 'fire-control', 0.4);
     expect(r1).not.toBeNull();
     expect(r2).not.toBeNull();
     expect(w.units.filter((u) => u.type === 'radar').length).toBe(2);
@@ -55,15 +56,16 @@ describe('6B data-driven variants', () => {
   it('reveals decoy threats after sustained tracking and deals zero city damage', () => {
     const t = generateTerrain();
     const w = createWorld(t);
+    const s = t.width / 1000;
 
-    placeUnit(w, 'radar', 306, 686, 'search');
-    placeUnit(w, 'radar', 562, 548, 'mobile');
-    placeUnit(w, 'radar', 674, 686, 'fire-control', 0.35);
-    placeUnit(w, 'launcher', 382, 778, 'short');
-    placeUnit(w, 'launcher', 618, 778, 'short');
-    placeUnit(w, 'launcher', 430, 742, 'long');
-    placeUnit(w, 'launcher', 576, 742, 'long');
-    placeUnit(w, 'launcher', 500, 714, 'high');
+    placeUnit(w, 'radar', 306 * s, 686 * s, 'search');
+    placeUnit(w, 'radar', 562 * s, 548 * s, 'mobile');
+    placeUnit(w, 'radar', 674 * s, 686 * s, 'fire-control', 0.35);
+    placeUnit(w, 'launcher', 382 * s, 778 * s, 'short');
+    placeUnit(w, 'launcher', 618 * s, 778 * s, 'short');
+    placeUnit(w, 'launcher', 430 * s, 742 * s, 'long');
+    placeUnit(w, 'launcher', 576 * s, 742 * s, 'long');
+    placeUnit(w, 'launcher', 500 * s, 714 * s, 'high');
     w.autoFire = true;
     startWave(w);
 
@@ -86,10 +88,11 @@ describe('6B data-driven variants', () => {
   it('respects interceptor altitude ceiling (short-range cannot hit high ballistic apex, high-alt can)', () => {
     const t = generateTerrain();
     const w = createWorld(t);
+    const s = t.width / 1000;
 
-    placeUnit(w, 'radar', 520, 708, 'search');
-    placeUnit(w, 'launcher', 458, 756, 'short');
-    placeUnit(w, 'launcher', 542, 756, 'high');
+    placeUnit(w, 'radar', 520 * s, 708 * s, 'search');
+    placeUnit(w, 'launcher', 458 * s, 756 * s, 'short');
+    placeUnit(w, 'launcher', 542 * s, 756 * s, 'high');
     startWave(w);
 
     const dt = CONFIG.sim.fixedDt;

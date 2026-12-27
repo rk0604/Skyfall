@@ -38,7 +38,7 @@ export class MinimapView {
 
     this.container = document.createElement('div');
     this.container.className = 'minimap-wrap';
-    this.container.innerHTML = `<div class="minimap-header"><span>MAP 1000×1000 m</span><span class="minimap-sub">Click to jump</span></div>`;
+    this.container.innerHTML = `<div class="minimap-header"><span>MAP ${terrain.width}×${terrain.depth} m</span><span class="minimap-sub">Click to jump</span></div>`;
 
     this.canvas = document.createElement('canvas');
     this.canvas.width = MAP_PX;

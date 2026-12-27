@@ -63,22 +63,20 @@ describe('6C evasive missiles, fuel, and interceptor terrain collision', () => {
   it('crashes an interceptor into a steep cliff when driven straight into terrain', () => {
     const t = walledTerrain();
     const w = createWorld(t);
-    placeUnit(w, 'radar', 120, 175, 'search');
-    placeUnit(w, 'launcher', 120, 145, 'short');
+    const icDef = CONFIG.interceptorVariants.short;
     startWave(w);
 
-    const icDef = w.units.find((u) => u.type === 'launcher')!.interceptorDef!;
     w.interceptors.push({
       id: 99,
       variantId: 'short',
-      def: icDef,
+      def: { id: 'short', ...icDef },
       launcherId: 2,
       targetMissileId: 1,
       status: 'flying',
       pos: vec3(120, 20, 134),
       prevPos: vec3(120, 20, 134),
       dir: vec3(0, 0, -1),
-      speed: icDef.speed,
+      speed: 128,
       age: 0,
       fuelRemaining: icDef.fuelSec,
       lastKnownPos: vec3(120, 20, 80),
@@ -98,8 +96,9 @@ describe('6C evasive missiles, fuel, and interceptor terrain collision', () => {
   it('expires interceptors cleanly when limited fuel runs out', () => {
     const t = generateTerrain();
     const w = createWorld(t);
-    placeUnit(w, 'radar', 520, 708, 'search');
-    placeUnit(w, 'launcher', 500, 756, 'short');
+    const s = t.width / 1000;
+    placeUnit(w, 'radar', 520 * s, 708 * s, 'search');
+    placeUnit(w, 'launcher', 500 * s, 756 * s, 'short');
     startWave(w);
 
     const icDef = w.units.find((u) => u.type === 'launcher')!.interceptorDef!;
@@ -110,15 +109,15 @@ describe('6C evasive missiles, fuel, and interceptor terrain collision', () => {
       launcherId: 2,
       targetMissileId: 9999,
       status: 'flying',
-      pos: vec3(320, 120, 500),
-      prevPos: vec3(320, 120, 500),
+      pos: vec3(500 * s, 240, 700 * s),
+      prevPos: vec3(500 * s, 240, 700 * s),
       dir: vec3(0, 1, 0),
       speed: icDef.speed,
       age: 0,
       fuelRemaining: 0.25,
-      lastKnownPos: vec3(320, 900, 500),
+      lastKnownPos: vec3(500 * s, 900, 700 * s),
       trackingTarget: false,
-      history: [vec3(320, 120, 500)],
+      history: [vec3(500 * s, 240, 700 * s)],
     });
 
     for (let i = 0; i < 30; i++) {
@@ -131,12 +130,13 @@ describe('6C evasive missiles, fuel, and interceptor terrain collision', () => {
 
   it('jinks evasive threats sideways, reduces speed, reveals dodges, and is beatable with two staggered interceptors', () => {
     const t = generateTerrain();
+    const s = t.width / 1000;
     const runTrial = () => {
       const w = createWorld(t);
-      placeUnit(w, 'radar', 306, 686, 'search');
-      placeUnit(w, 'radar', 520, 708, 'search');
-      placeUnit(w, 'launcher', 430, 742, 'long');
-      placeUnit(w, 'launcher', 576, 742, 'long');
+      placeUnit(w, 'radar', 306 * s, 686 * s, 'search');
+      placeUnit(w, 'radar', 520 * s, 708 * s, 'search');
+      placeUnit(w, 'launcher', 430 * s, 742 * s, 'long');
+      placeUnit(w, 'launcher', 576 * s, 742 * s, 'long');
       startWave(w);
 
       const evasiveDef = getThreatDef('evasive');
@@ -201,9 +201,10 @@ describe('6C evasive missiles, fuel, and interceptor terrain collision', () => {
   it('supports returning to setup while keeping current layout and redoing wave', () => {
     const t = generateTerrain();
     const w = createWorld(t);
-    placeUnit(w, 'radar', 306, 686, 'fire-control', 0);
-    placeUnit(w, 'radar', 520, 708, 'fire-control', 0);
-    placeUnit(w, 'launcher', 458, 778, 'short');
+    const s = t.width / 1000;
+    placeUnit(w, 'radar', 306 * s, 686 * s, 'fire-control', 0);
+    placeUnit(w, 'radar', 520 * s, 708 * s, 'fire-control', 0);
+    placeUnit(w, 'launcher', 458 * s, 778 * s, 'short');
     const budgetAfterPlace = w.budget;
 
     startWave(w);

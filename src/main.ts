@@ -79,7 +79,7 @@ loadingEl.className = 'loading-overlay';
 loadingEl.innerHTML = `
   <div class="loading-card">
     <div class="loading-brand">SKYFALL</div>
-    <div class="loading-sub">1000 × 1000 m Theatre · 2 m Voxel Terrain</div>
+    <div class="loading-sub">${CONFIG.terrain.width} × ${CONFIG.terrain.depth} m Theatre · ${CONFIG.terrain.cellSize} m Voxel Terrain</div>
     <div class="loading-bar-track"><div class="loading-bar-fill" id="loading-fill"></div></div>
     <div class="loading-status" id="loading-status">Generating terrain heightmap...</div>
   </div>
@@ -496,9 +496,9 @@ async function bootstrap(): Promise<void> {
         <span class="hud-label">Budget</span>
         <strong class="budget-val" id="budget-pill">$${CONFIG.economy.startingBudget}</strong>
       </div>
-      <div class="biome-legend">1000×1000 m · 2 m blocks · 64 LOD chunks</div>
+      <div class="biome-legend">${CONFIG.terrain.width}×${CONFIG.terrain.depth} m · ${CONFIG.terrain.cellSize} m blocks · 64 LOD chunks</div>
       <button class="side-tool-btn" id="btn-select" type="button"><span>[0] Select / Inspect</span></button>
-      <button class="side-tool-btn road-tool-btn" id="btn-road-setup" type="button"><span>[C] Road / Bridge</span><span class="price-tag">$0.25/m</span></button>
+      <button class="side-tool-btn road-tool-btn" id="btn-road-setup" type="button"><span>[C] Road / Bridge</span><span class="price-tag">$${CONFIG.roads.roadCostPerMeter}/m</span></button>
 
       <div class="group-heading">
         <span>Radars</span>

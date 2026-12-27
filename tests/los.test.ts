@@ -61,19 +61,20 @@ describe('line of sight', () => {
     expect(hasLineOfSight(t, vec3(20.5, 6, 10.5), vec3(20.5, 10, 30.5), 40)).toBe(false);
   });
 
-  it('blocks missiles behind the Skyfall 1000 m mountain ridge and sees them in the open valley', () => {
+  it('blocks missiles behind the Skyfall mountain ridge and sees them in the open valley', () => {
     const t = generateTerrain();
-    // Radar in the western mountain valley south of the ridge at x=222, z=625.
-    const rx = 222;
-    const rz = 625;
+    const s = t.width / 1000;
+    // Radar in the western mountain valley south of the ridge.
+    const rx = 222 * s;
+    const rz = 625 * s;
     const radarEye = vec3(rx, heightAt(t, rx, rz) + CONFIG.radar.dishHeight, rz);
 
-    // Missile behind a tall western ridge peak at x=222, z=120, y=34 -> blocked by ridge (peaks > 68m).
-    expect(hasLineOfSight(t, radarEye, vec3(222, 34, 120), 650)).toBe(false);
+    // Missile behind a tall western ridge peak -> blocked by ridge.
+    expect(hasLineOfSight(t, radarEye, vec3(222 * s, 54, 120 * s), 650 * s)).toBe(false);
 
-    // Missile in clear open air in the southern valley at x=420, z=745, y=36 -> clear from (520, 708).
-    const openEye = vec3(520, heightAt(t, 520, 708) + CONFIG.radar.dishHeight, 708);
-    expect(hasLineOfSight(t, openEye, vec3(420, 36, 745), CONFIG.radar.range)).toBe(true);
+    // Missile in clear open air in the southern valley -> clear.
+    const openEye = vec3(520 * s, heightAt(t, 520 * s, 708 * s) + CONFIG.radar.dishHeight, 708 * s);
+    expect(hasLineOfSight(t, openEye, vec3(420 * s, 78, 745 * s), CONFIG.radar.range)).toBe(true);
   });
 
   it('coverage mask matches hasLineOfSight at missile flight altitude on 2 m blocks', () => {

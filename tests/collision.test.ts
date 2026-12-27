@@ -36,9 +36,10 @@ describe('swept hit detection', () => {
   it('destroys a tracked missile when an interceptor is fired from an in-range launcher', () => {
     const terrain = generateTerrain();
     const world = createWorld(terrain);
+    const s = terrain.width / 1000;
 
-    placeUnit(world, 'radar', 520, 708, 'search');
-    placeUnit(world, 'launcher', 472, 756, 'long');
+    placeUnit(world, 'radar', 520 * s, 708 * s, 'search');
+    placeUnit(world, 'launcher', 472 * s, 756 * s, 'long');
     startWave(world);
 
     const dt = CONFIG.sim.fixedDt;

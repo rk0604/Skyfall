@@ -1,4 +1,5 @@
 import type * as THREE from 'three';
+import { CONFIG } from './config';
 import type { CameraRig } from './render/cameraRig';
 import type { PerfOverlay } from './render/perfOverlay';
 import type { InterceptorVariantId, RadarVariantId } from './sim/catalog';
@@ -155,12 +156,16 @@ export class BenchmarkRunner {
     this.simTimes = [];
     this.drawCalls = [];
     this.triangles = [];
+  const zoomOutDist = CONFIG.terrain.width >= 3000 ? 5000 : 1280;
+  const midDist = CONFIG.terrain.width >= 3000 ? 2400 : 640;
+  const zoomInDist = CONFIG.terrain.width >= 3000 ? 800 : 240;
+  const s = CONFIG.terrain.width / 1000;
     this.tierMap = new Map([
       [
         'zoomed-out',
         {
           tier: 'zoomed-out',
-          distanceM: 1280,
+          distanceM: zoomOutDist,
           frameTimes: [],
           workTimes: [],
           simTimes: [],
@@ -172,7 +177,7 @@ export class BenchmarkRunner {
         'mid',
         {
           tier: 'mid',
-          distanceM: 640,
+          distanceM: midDist,
           frameTimes: [],
           workTimes: [],
           simTimes: [],
@@ -184,7 +189,7 @@ export class BenchmarkRunner {
         'zoomed-in',
         {
           tier: 'zoomed-in',
-          distanceM: 240,
+          distanceM: zoomInDist,
           frameTimes: [],
           workTimes: [],
           simTimes: [],
@@ -195,20 +200,20 @@ export class BenchmarkRunner {
     ]);
 
     fullRestart();
-    // Fixed deterministic tri-biome layout on the 1000x1000 m map ($3,200 budget):
-    placeUnitSafe(world, 'radar', 306, 686, 'search'); // West Mountain overlook ($220)
-    placeUnitSafe(world, 'radar', 562, 518, 'mobile'); // Central Jungle clearing ($120)
-    placeUnitSafe(world, 'radar', 674, 720, 'fire-control', 0.35); // East Coast bluff ($200)
-    placeUnitSafe(world, 'launcher', 382, 778, 'short'); // ($130)
-    placeUnitSafe(world, 'launcher', 618, 778, 'short'); // ($130)
-    placeUnitSafe(world, 'launcher', 430, 742, 'long'); // ($220)
-    placeUnitSafe(world, 'launcher', 576, 742, 'long'); // ($220)
-    placeUnitSafe(world, 'launcher', 500, 714, 'high'); // ($270)
-    // Build a deterministic road & river-bridge supply spine from Depot (500, 812) to launchers & across river.
-    placeRoadSegment(world, 500, 812, 500, 714);
-    placeRoadSegment(world, 500, 714, 430, 742);
-    placeRoadSegment(world, 500, 714, 576, 742);
-    placeRoadSegment(world, 500, 714, 500, 500);
+    // Fixed deterministic tri-biome layout scaled to active theatre ($3,200 budget):
+    placeUnitSafe(world, 'radar', 306 * s, 686 * s, 'search'); // West Mountain overlook ($220)
+    placeUnitSafe(world, 'radar', 562 * s, 518 * s, 'mobile'); // Central Jungle clearing ($120)
+    placeUnitSafe(world, 'radar', 674 * s, 720 * s, 'fire-control', 0.35); // East Coast bluff ($200)
+    placeUnitSafe(world, 'launcher', 382 * s, 778 * s, 'short'); // ($130)
+    placeUnitSafe(world, 'launcher', 618 * s, 778 * s, 'short'); // ($130)
+    placeUnitSafe(world, 'launcher', 430 * s, 742 * s, 'long'); // ($220)
+    placeUnitSafe(world, 'launcher', 576 * s, 742 * s, 'long'); // ($220)
+    placeUnitSafe(world, 'launcher', 500 * s, 714 * s, 'high'); // ($270)
+    // Build a deterministic road & river-bridge supply spine from Depot to launchers & across river.
+    placeRoadSegment(world, CONFIG.depot.x, CONFIG.depot.z, 500 * s, 714 * s);
+    placeRoadSegment(world, 500 * s, 714 * s, 430 * s, 742 * s);
+    placeRoadSegment(world, 500 * s, 714 * s, 576 * s, 742 * s);
+    placeRoadSegment(world, 500 * s, 714 * s, 500 * s, 500 * s);
     world.autoFire = true;
     beginWave();
 
@@ -259,9 +264,10 @@ export class BenchmarkRunner {
     const { renderer, world, fullRestart, beginWave, syncViews } = this.hooks;
 
     const cycle = () => {
+      const s = world.terrain.width / 1000;
       fullRestart();
-      placeUnitSafe(world, 'radar', 520, 720, 'search');
-      placeUnitSafe(world, 'launcher', 458, 778, 'long');
+      placeUnitSafe(world, 'radar', 520 * s, 720 * s, 'search');
+      placeUnitSafe(world, 'launcher', 458 * s, 778 * s, 'long');
       beginWave();
       syncViews();
       fullRestart();
@@ -291,46 +297,46 @@ export class BenchmarkRunner {
 
   private applyCameraPath(t: number): void {
     const { rig, world } = this.hooks;
+    const s = world.terrain.width / 1000;
     const cx = world.terrain.width * 0.5;
     const cz = world.terrain.depth * 0.52;
+    const zoomOutDist = s >= 3 ? 5000 : 1280;
+    const midDist = s >= 3 ? 2400 : 640;
+    const zoomInDist = s >= 3 ? 800 : 240;
 
     if (this.lockZoomOut) {
       this.currentTier = 'zoomed-out';
       const yaw = Math.sin(t * 0.25) * 0.35;
       const pitch = 56 * (Math.PI / 180);
-      rig.setPose(yaw, pitch, 1280, cx, cz);
+      rig.setPose(yaw, pitch, zoomOutDist, cx, cz);
       return;
     }
 
-    // 3 distinct zoom segments across the wave:
-    //   0..10s: Fully Zoomed Out (1280 m) - whole 1000x1000 m theatre during heavy wave
-    //  10..17s: Mid Zoom (640 m) - regional sweep across valley/jungle/coast
-    //  17..24s: Zoomed In (240 m) - close-up detail over city & batteries (LOD0 + props + blobs)
     if (t < 10) {
       this.currentTier = 'zoomed-out';
       const yaw = Math.sin(t * 0.28) * 0.35;
-      rig.setPose(yaw, 56 * (Math.PI / 180), 1280, cx, cz);
+      rig.setPose(yaw, 56 * (Math.PI / 180), zoomOutDist, cx, cz);
     } else if (t < 17) {
       this.currentTier = 'mid';
-      const s = t - 10;
-      const yaw = Math.sin(s * 0.4) * 0.45;
+      const sec = t - 10;
+      const yaw = Math.sin(sec * 0.4) * 0.45;
       rig.setPose(
         yaw,
         50 * (Math.PI / 180),
-        640,
-        cx + Math.sin(s * 0.5) * 140,
-        cz + 110 + Math.cos(s * 0.5) * 90,
+        midDist,
+        cx + Math.sin(sec * 0.5) * 140 * s,
+        cz + 110 * s + Math.cos(sec * 0.5) * 90 * s,
       );
     } else {
       this.currentTier = 'zoomed-in';
-      const s = t - 17;
-      const yaw = Math.sin(s * 0.5) * 0.4;
+      const sec = t - 17;
+      const yaw = Math.sin(sec * 0.5) * 0.4;
       rig.setPose(
         yaw,
         46 * (Math.PI / 180),
-        240,
-        500 + Math.sin(s * 0.6) * 80,
-        740 + Math.cos(s * 0.6) * 60,
+        zoomInDist,
+        500 * s + Math.sin(sec * 0.6) * 80 * s,
+        740 * s + Math.cos(sec * 0.6) * 60 * s,
       );
     }
   }

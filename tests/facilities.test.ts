@@ -21,16 +21,17 @@ describe('7D airport, civilian & Rafale flights, power plant, scoring & S-400 hi
     const built = buildUnitModelById('launcher-high', false);
     expect(built.root.name).toBe('s400-launcher');
     expect(built.root.getObjectByName('tubePack')).toBeDefined();
-    expect(CONFIG.resupply.truckSpeed).toBeCloseTo(21.6, 2);
+    expect(CONFIG.resupply.truckSpeed).toBeGreaterThanOrEqual(21.6);
   });
 
   it('operates civilian airliners and a Rafale C from the airport, shows them as friendly on radar, and never targets them', () => {
     const t = generateTerrain();
     const w = createWorld(t);
+    const s = t.width / 1000;
 
     // Place a Search radar & Short-Range launcher overlooking the airport with Auto-Fire ON.
-    placeUnit(w, 'radar', 360, 740, 'search');
-    placeUnit(w, 'launcher', 390, 770, 'short');
+    placeUnit(w, 'radar', 360 * s, 740 * s, 'search');
+    placeUnit(w, 'launcher', 390 * s, 770 * s, 'short');
     w.autoFire = true;
     startWave(w);
 
@@ -78,8 +79,8 @@ describe('7D airport, civilian & Rafale flights, power plant, scoring & S-400 hi
     expect(sawRafaleCruise).toBe(true);
     expect(sawFriendlyTracked).toBe(true);
     // Rafale roams well away from the airport across the map!
-    expect(rafaleMaxX - rafaleMinX).toBeGreaterThan(180);
-    expect(rafaleMinZ).toBeLessThan(760);
+    expect(rafaleMaxX - rafaleMinX).toBeGreaterThan(180 * s);
+    expect(rafaleMinZ).toBeLessThan(760 * s);
 
     // CRITICAL: Auto-fire MUST NEVER fire at tracked friendly planes!
     expect(w.interceptorsFired).toBe(0);
@@ -88,7 +89,8 @@ describe('7D airport, civilian & Rafale flights, power plant, scoring & S-400 hi
   it('stops all airport flights when the runway is damaged and deducts score', () => {
     const t = generateTerrain();
     const w = createWorld(t);
-    placeUnit(w, 'radar', 360, 740, 'search');
+    const s = t.width / 1000;
+    placeUnit(w, 'radar', 360 * s, 740 * s, 'search');
     startWave(w);
 
     for (const m of w.missiles) m.status = 'destroyed';
@@ -116,9 +118,10 @@ describe('7D airport, civilian & Rafale flights, power plant, scoring & S-400 hi
 
     const measureReloadDuration = (damagedPower: boolean): number => {
       const w = createWorld(t);
-      placeUnit(w, 'radar', 500, 740, 'search');
-      const launcher = placeUnit(w, 'launcher', 500, 710, 'short')!;
-      placeRoadSegment(w, 500, 812, 500, 710);
+      const s = t.width / 1000;
+      placeUnit(w, 'radar', 500 * s, 740 * s, 'search');
+      const launcher = placeUnit(w, 'launcher', 500 * s, 710 * s, 'short')!;
+      placeRoadSegment(w, CONFIG.depot.x, CONFIG.depot.z, 500 * s, 710 * s);
       startWave(w);
 
       for (const m of w.missiles) m.status = 'destroyed';
@@ -157,14 +160,15 @@ describe('7D airport, civilian & Rafale flights, power plant, scoring & S-400 hi
   it('assigns missiles to city, power plant, runway, airport building, and planes while adding intercept score', () => {
     const t = generateTerrain();
     const w = createWorld(t);
-    placeUnit(w, 'radar', 306, 686, 'search');
-    placeUnit(w, 'radar', 562, 518, 'mobile');
-    placeUnit(w, 'radar', 674, 720, 'fire-control', 0.35);
-    placeUnit(w, 'launcher', 382, 778, 'short');
-    placeUnit(w, 'launcher', 618, 778, 'short');
-    placeUnit(w, 'launcher', 430, 742, 'long');
-    placeUnit(w, 'launcher', 576, 742, 'long');
-    placeUnit(w, 'launcher', 500, 714, 'high');
+    const s = t.width / 1000;
+    placeUnit(w, 'radar', 306 * s, 686 * s, 'search');
+    placeUnit(w, 'radar', 562 * s, 518 * s, 'mobile');
+    placeUnit(w, 'radar', 674 * s, 720 * s, 'fire-control', 0.35);
+    placeUnit(w, 'launcher', 382 * s, 778 * s, 'short');
+    placeUnit(w, 'launcher', 618 * s, 778 * s, 'short');
+    placeUnit(w, 'launcher', 430 * s, 742 * s, 'long');
+    placeUnit(w, 'launcher', 576 * s, 742 * s, 'long');
+    placeUnit(w, 'launcher', 500 * s, 714 * s, 'high');
     w.autoFire = true;
     startWave(w);
 

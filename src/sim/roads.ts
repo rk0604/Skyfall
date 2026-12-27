@@ -172,7 +172,7 @@ export function evaluateRoadSegment(
     return fail('Road endpoints must be on solid riverbanks');
   }
 
-  const step = 2.0;
+  const step = Math.max(2.0, terrain.cellSize);
   const steps = Math.max(2, Math.ceil(totalLen / step));
   const ux = (bx - ax) / totalLen;
   const uz = (bz - az) / totalLen;
@@ -205,8 +205,8 @@ export function evaluateRoadSegment(
   }
   rawSpans.push({ d0: curStart, d1: totalLen, isBridge: curRiver });
 
-  // Expand each bridge span 10 m onto solid banks on both ends so bridge piers clear the riverbank lip.
-  const abutment = 10;
+  // Expand each bridge span onto solid banks on both ends so bridge piers clear the riverbank lip.
+  const abutment = terrain.cellSize >= 4 ? 28 : 10;
   for (let i = 0; i < rawSpans.length; i++) {
     if (!rawSpans[i].isBridge) continue;
     const prev = i > 0 ? rawSpans[i - 1] : null;
@@ -245,14 +245,16 @@ export function evaluateRoadSegment(
     if (!sp.isBridge) {
       const touchesBridgeStart = sIdx > 0 && rawSpans[sIdx - 1].isBridge;
       const touchesBridgeEnd = sIdx < rawSpans.length - 1 && rawSpans[sIdx + 1].isBridge;
-      // Measure terrain grade across a 12 m baseline so single 2 m voxel steps and gentle
+      // Measure terrain grade across a multi-cell baseline so single voxel steps and gentle
       // riverbanks are buildable while real mountain slopes/cliffs are cleanly rejected.
-      const windowDist = Math.min(12, len);
-      const slopeSteps = Math.max(1, Math.ceil(len / 3));
+      const baseWin = terrain.cellSize >= 4 ? 32 : 12;
+      const windowDist = Math.min(baseWin, len);
+      const slopeSteps = Math.max(1, Math.ceil(len / (terrain.cellSize >= 4 ? 6 : 3)));
+      const bridgeGuard = terrain.cellSize >= 4 ? 20 : 8;
       for (let i = 0; i <= slopeSteps; i++) {
         const dMid = sp.d0 + (i / slopeSteps) * len;
-        if (touchesBridgeStart && dMid - sp.d0 < 8) continue;
-        if (touchesBridgeEnd && sp.d1 - dMid < 8) continue;
+        if (touchesBridgeStart && dMid - sp.d0 < bridgeGuard) continue;
+        if (touchesBridgeEnd && sp.d1 - dMid < bridgeGuard) continue;
         const dA = Math.max(sp.d0, dMid - windowDist * 0.5);
         const dB = Math.min(sp.d1, dMid + windowDist * 0.5);
         const run = dB - dA;
@@ -273,8 +275,9 @@ export function evaluateRoadSegment(
       totalCost += cost;
       spans.push({ ax: sx, ay: sy, az: sz, bx: ex, by: ey, bz: ez, isBridge: false, length: len, cost });
     } else {
-      if (len > 160) {
-        return fail('Bridge span too long (max 160 m)');
+      const maxBridgeLen = terrain.width >= 3000 ? 480 : 160;
+      if (len > maxBridgeLen) {
+        return fail(`Bridge span too long (max ${maxBridgeLen} m)`);
       }
       // Reject wildly uneven canyon walls for bridges too.
       const bankSlope = Math.abs(ey - sy) / Math.max(12, len);

@@ -36,7 +36,8 @@ export function buildScene(terrain: Terrain, terrainChunks: TerrainChunkGroup): 
   const cz = terrain.depth / 2;
   const sun = new THREE.DirectionalLight(0xfff1d6, 2.05);
   const dir = new THREE.Vector3(R.sunDirection.x, R.sunDirection.y, R.sunDirection.z).normalize();
-  sun.position.set(cx + dir.x * 400, dir.y * 400, cz + dir.z * 400);
+  const sunDist = Math.max(400, terrain.width * 0.45);
+  sun.position.set(cx + dir.x * sunDist, dir.y * sunDist, cz + dir.z * sunDist);
   sun.target.position.set(cx, 0, cz);
   sun.castShadow = false;
   scene.add(sun, sun.target);
@@ -46,9 +47,10 @@ export function buildScene(terrain: Terrain, terrainChunks: TerrainChunkGroup): 
   let activeRiverWater = buildRiverWaterMesh(terrain);
   scene.add(activeChunks.group, activeEnvProps.group, activeRiverWater.mesh);
 
-  // Vast surrounding ocean plane matching seaLevel so the 1000x1000 m theatre blends seamlessly.
+  // Vast surrounding ocean plane matching seaLevel so the theatre blends seamlessly.
+  const oceanSpan = Math.max(9000, terrain.width * 9);
   const ground = new THREE.Mesh(
-    new THREE.PlaneGeometry(9000, 9000),
+    new THREE.PlaneGeometry(oceanSpan, oceanSpan),
     new THREE.MeshLambertMaterial({ color: 0x0369a1 }),
   );
   ground.rotation.x = -Math.PI / 2;

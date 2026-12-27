@@ -22,17 +22,17 @@ import { canPlaceUnit, createWorld } from '../src/sim/world';
 
 const T = CONFIG.terrain;
 
-describe('terrain (7A/7B: 1000x1000 m, 2 m blocks, seeded ridged mountains, passes, river, flat pads)', () => {
+describe('terrain (4000x4000 m, 4 m blocks, seeded ridged mountains, passes, river, flat pads)', () => {
   it('is deterministic per seed, varies across seeds, and uses flat typed arrays', () => {
     const a = generateTerrain(T, CONFIG.city, 1337);
     const b = generateTerrain(T, CONFIG.city, 1337);
     const c = generateTerrain(T, CONFIG.city, 424242);
 
-    expect(a.width).toBe(1000);
-    expect(a.depth).toBe(1000);
-    expect(a.cellSize).toBe(2);
-    expect(a.gridWidth).toBe(500);
-    expect(a.gridDepth).toBe(500);
+    expect(a.width).toBe(4000);
+    expect(a.depth).toBe(4000);
+    expect(a.cellSize).toBe(4);
+    expect(a.gridWidth).toBe(1000);
+    expect(a.gridDepth).toBe(1000);
     expect(a.seed).toBe(1337);
     expect(c.seed).toBe(424242);
     expect(a.heights).toBeInstanceOf(Uint8Array);
@@ -40,7 +40,7 @@ describe('terrain (7A/7B: 1000x1000 m, 2 m blocks, seeded ridged mountains, pass
     expect(a.biomes).toBeInstanceOf(Uint8Array);
     expect(a.treeData).toBeInstanceOf(Float32Array);
     expect(a.rockData).toBeInstanceOf(Float32Array);
-    expect(a.heights.length).toBe(250_000);
+    expect(a.heights.length).toBe(1_000_000);
 
     let sameAB = true;
     let diffCountAC = 0;
@@ -50,7 +50,7 @@ describe('terrain (7A/7B: 1000x1000 m, 2 m blocks, seeded ridged mountains, pass
     }
     expect(sameAB).toBe(true);
     expect(diffCountAC).toBeGreaterThan(25_000);
-  });
+  }, 15_000);
 
   it('generates seeded ridged mountains with tall peaks and navigable passes', () => {
     for (const seed of [1337, 987654]) {
@@ -58,17 +58,18 @@ describe('terrain (7A/7B: 1000x1000 m, 2 m blocks, seeded ridged mountains, pass
       expect(t.passes.length).toBeGreaterThanOrEqual(2);
 
       let maxRidge = 0;
-      for (let x = T.sideWallWidth; x < T.mountainMaxX; x += t.cellSize) {
-        for (let z = 140; z <= 380; z += t.cellSize) {
+      const s = T.width / 1000;
+      for (let x = T.sideWallWidth; x < T.mountainMaxX; x += t.cellSize * 2) {
+        for (let z = 140 * s; z <= 380 * s; z += t.cellSize * 2) {
           maxRidge = Math.max(maxRidge, heightAt(t, x, z));
         }
       }
-      expect(maxRidge).toBeGreaterThanOrEqual(68);
+      expect(maxRidge).toBeGreaterThanOrEqual(110);
 
       // Each carved pass cuts cleanly below the surrounding peaks.
       for (const pass of t.passes) {
         let maxInPass = 0;
-        for (let z = pass.z - 80; z <= pass.z + 80; z += t.cellSize) {
+        for (let z = pass.z - 80 * s; z <= pass.z + 80 * s; z += t.cellSize) {
           maxInPass = Math.max(maxInPass, heightAt(t, pass.x, z));
         }
         expect(maxInPass).toBeLessThan(maxRidge * 0.6);
@@ -114,7 +115,7 @@ describe('terrain (7A/7B: 1000x1000 m, 2 m blocks, seeded ridged mountains, pass
 
     const head = t.river[0];
     const mouth = t.river[t.river.length - 1];
-    expect(head.x).toBeLessThan(260);
+    expect(head.x).toBeLessThan(260 * (T.width / 1000));
     expect(mouth.x).toBeGreaterThanOrEqual(coastlineX(mouth.z));
 
     let riverCells = 0;
@@ -174,7 +175,7 @@ describe('terrain (7A/7B: 1000x1000 m, 2 m blocks, seeded ridged mountains, pass
     const specs = computeChunkSpecs(t.gridWidth, t.gridDepth, CONFIG.terrain.chunkCells);
     expect(specs.length).toBe(64);
 
-    const mountainChunkSpec = specs.find((s) => s.x0 === 64 && s.z0 === 128)!;
+    const mountainChunkSpec = specs.find((sp) => sp.x0 === CONFIG.terrain.chunkCells && sp.z0 === CONFIG.terrain.chunkCells * 2)!;
     const payload = buildChunkPayload(
       t.heights,
       t.gridWidth,

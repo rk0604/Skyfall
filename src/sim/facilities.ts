@@ -129,22 +129,23 @@ function buildFlightRoute(
 ): Vec3[] {
   const A = CONFIG.airport;
   const gy = A.groundY;
-  const climbX = A.runwayEndX + 115;
-  const approachX = A.runwayStartX - 135;
+  const s = terrain.width / 1000;
+  const climbX = A.runwayEndX + 115 * s;
+  const approachX = A.runwayStartX - 135 * s;
   const pts: Vec3[] = [];
 
   if (ac.kind === 'civilian') {
     // Climb east past the city/coast, sweep a wide scenic valley/sea arc, return on western final.
-    const alt = A.civilianCruiseAlt + (ac.id % 2) * 14;
-    const northZ = 340 + ac.rng() * 240;
-    const eastX = 760 + ac.rng() * 140;
-    const westX = 120 + ac.rng() * 140;
+    const alt = A.civilianCruiseAlt + (ac.id % 2) * 26;
+    const northZ = (340 + ac.rng() * 240) * s;
+    const eastX = (760 + ac.rng() * 140) * s;
+    const westX = (120 + ac.rng() * 140) * s;
     const raw: [number, number, number][] = [
-      [climbX, alt * 0.65, A.runwayZ - 10],
-      [eastX, alt, 760],
-      [eastX - 40, alt + 6, northZ],
-      [westX + 120, alt + 4, northZ + 70],
-      [Math.max(70, approachX), alt * 0.55, A.runwayZ],
+      [climbX, alt * 0.65, A.runwayZ - 10 * s],
+      [eastX, alt, 760 * s],
+      [eastX - 40 * s, alt + 12, northZ],
+      [westX + 120 * s, alt + 8, northZ + 70 * s],
+      [Math.max(70 * s, approachX), alt * 0.55, A.runwayZ],
     ];
     for (const [rx, ry, rz] of raw) {
       pts.push(vec3(rx, safeFlightAlt(terrain, rx, rz, ry), rz));
@@ -152,20 +153,20 @@ function buildFlightRoute(
   } else {
     // Dassault Rafale C: dynamic seeded-random trajectory roving across mountains, jungle, river & sea!
     const baseAlt = A.rafaleCruiseAlt;
-    pts.push(vec3(climbX, safeFlightAlt(terrain, climbX, A.runwayZ - 25, 52), A.runwayZ - 25));
+    pts.push(vec3(climbX, safeFlightAlt(terrain, climbX, A.runwayZ - 25 * s, 96), A.runwayZ - 25 * s));
 
     const wpCount = 5;
     for (let i = 0; i < wpCount; i++) {
-      const rx = 110 + ac.rng() * 780;
-      const rz = 120 + ac.rng() * 620;
-      const ry = baseAlt + (ac.rng() - 0.3) * 42;
+      const rx = (110 + ac.rng() * 780) * s;
+      const rz = (120 + ac.rng() * 620) * s;
+      const ry = baseAlt + (ac.rng() - 0.3) * 70;
       pts.push(vec3(rx, safeFlightAlt(terrain, rx, rz, ry), rz));
     }
-    pts.push(vec3(Math.max(70, approachX), safeFlightAlt(terrain, Math.max(70, approachX), A.runwayZ, 36), A.runwayZ));
+    pts.push(vec3(Math.max(70 * s, approachX), safeFlightAlt(terrain, Math.max(70 * s, approachX), A.runwayZ, 72), A.runwayZ));
   }
 
   // Final runway touchdown point (west threshold)
-  pts.push(vec3(A.runwayStartX + 16, gy + 2.2, A.runwayZ));
+  pts.push(vec3(A.runwayStartX + 36, gy + 4.0, A.runwayZ));
   return pts;
 }
 
@@ -174,13 +175,14 @@ export function createAirportFleet(terrain: Terrain): FriendlyAircraft[] {
   const A = CONFIG.airport;
   const gy = A.groundY;
   const seedBase = terrain.seed * 31 + 701;
+  const apronZ = A.runwayZ - 64;
 
   const specs: { id: number; kind: AircraftKind; callsign: string; park: Vec3; wait: number; startAirborne: boolean }[] = [
     {
       id: 1,
       kind: 'civilian',
       callsign: 'SKY-101 (Civilian)',
-      park: vec3(308, gy + 1.8, 855),
+      park: vec3(A.x - 18, gy + 3.2, apronZ),
       wait: 0.4,
       startAirborne: false,
     },
@@ -188,7 +190,7 @@ export function createAirportFleet(terrain: Terrain): FriendlyAircraft[] {
       id: 2,
       kind: 'civilian',
       callsign: 'SKY-204 (Civilian)',
-      park: vec3(334, gy + 1.8, 855),
+      park: vec3(A.x + 48, gy + 3.2, apronZ),
       wait: 9.5,
       startAirborne: false,
     },
@@ -196,7 +198,7 @@ export function createAirportFleet(terrain: Terrain): FriendlyAircraft[] {
       id: 3,
       kind: 'rafale',
       callsign: 'RAFALE-01 (Friendly)',
-      park: vec3(266, gy + 1.8, 856),
+      park: vec3(A.x - 124, gy + 3.2, apronZ + 2),
       wait: 1.8,
       startAirborne: false,
     },
@@ -285,11 +287,12 @@ export function stepAirportFleet(
       ac.bankRad = 0;
       ac.waitTimer -= dt;
       if (ac.waitTimer <= 0 && !airport.runwayDamaged && !isRunwayBusy(fleet, ac.id)) {
+        const taxiZ = A.runwayZ - 32;
         ac.phase = 'taxi-out';
         ac.waypoints = [
-          vec3(ac.parkPos.x, gy + 1.8, 868),
-          vec3(A.runwayStartX + 6, gy + 1.8, 868),
-          vec3(A.runwayStartX + 6, gy + 1.8, A.runwayZ),
+          vec3(ac.parkPos.x, gy + 3.2, taxiZ),
+          vec3(A.runwayStartX + 18, gy + 3.2, taxiZ),
+          vec3(A.runwayStartX + 18, gy + 3.2, A.runwayZ),
         ];
         ac.wpIndex = 0;
       }
@@ -301,7 +304,7 @@ export function stepAirportFleet(
       ac.gear = 1;
       ac.throttle = 0.25;
       ac.bankRad = 0;
-      ac.speed = 18;
+      ac.speed = 54;
       if (advanceAlongWaypoints(ac, dt)) {
         if (airport.runwayDamaged) {
           ac.phase = 'grounded';
@@ -318,20 +321,20 @@ export function stepAirportFleet(
 
     if (ac.phase === 'takeoff') {
       const targetSpeed = ac.kind === 'rafale' ? A.rafaleSpeed : A.civilianSpeed;
-      ac.speed = Math.min(targetSpeed, ac.speed + (ac.kind === 'rafale' ? 32 : 22) * dt);
+      ac.speed = Math.min(targetSpeed, ac.speed + (ac.kind === 'rafale' ? 95 : 65) * dt);
       ac.throttle = ac.kind === 'rafale' ? 1.0 : 0.85;
       ac.bankRad = 0;
 
-      // Rotate and lift off past 65% of runway length.
+      // Rotate and lift off past 62% of runway length.
       const liftX = A.runwayStartX + (A.runwayEndX - A.runwayStartX) * 0.62;
-      const climbRate = ac.pos.x >= liftX ? (ac.kind === 'rafale' ? 18 : 11) : 0;
+      const climbRate = ac.pos.x >= liftX ? (ac.kind === 'rafale' ? 48 : 30) : 0;
       ac.pos = vec3(ac.pos.x + ac.speed * dt, Math.min(maxAlt, ac.pos.y + climbRate * dt), A.runwayZ);
       ac.dir = normalizeVec3(vec3(ac.speed, climbRate, 0));
-      if (ac.pos.y > gy + 6) {
+      if (ac.pos.y > gy + 12) {
         ac.gear = Math.max(0, ac.gear - dt * 0.9);
       }
 
-      if (ac.pos.x >= A.runwayEndX + 26) {
+      if (ac.pos.x >= A.runwayEndX + 64) {
         ac.phase = 'cruise';
         ac.waypoints = buildFlightRoute(ac, terrain);
         ac.wpIndex = 0;
@@ -376,19 +379,20 @@ export function stepAirportFleet(
       ac.gear = 1;
       ac.throttle = 0.12;
       ac.bankRad = 0;
-      ac.speed = Math.max(16, ac.speed - 24 * dt);
+      ac.speed = Math.max(48, ac.speed - 64 * dt);
       ac.pos = vec3(
         ac.pos.x + ac.speed * dt,
-        Math.max(gy + 1.8, ac.pos.y - 8 * dt),
+        Math.max(gy + 3.2, ac.pos.y - 18 * dt),
         A.runwayZ,
       );
       ac.dir = vec3(1, 0, 0);
 
-      if (ac.pos.x >= A.runwayEndX - 10) {
+      if (ac.pos.x >= A.runwayEndX - 24) {
+        const taxiZ = A.runwayZ - 32;
         ac.phase = 'taxi-in';
         ac.waypoints = [
-          vec3(A.runwayEndX - 10, gy + 1.8, 868),
-          vec3(ac.parkPos.x, gy + 1.8, 868),
+          vec3(A.runwayEndX - 24, gy + 3.2, taxiZ),
+          vec3(ac.parkPos.x, gy + 3.2, taxiZ),
           cloneVec3(ac.parkPos),
         ];
         ac.wpIndex = 0;
@@ -401,7 +405,7 @@ export function stepAirportFleet(
       ac.gear = 1;
       ac.throttle = 0.2;
       ac.bankRad = 0;
-      ac.speed = 18;
+      ac.speed = 54;
       if (advanceAlongWaypoints(ac, dt)) {
         ac.phase = 'parked';
         ac.speed = 0;

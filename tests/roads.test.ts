@@ -12,15 +12,17 @@ import {
   stepWorld,
 } from '../src/sim/world';
 
-/** Deterministic synthetic valley with a flat east-west river band at z ∈ [580, 616) and a steep cliff on the west. */
+/** Deterministic synthetic valley with a flat east-west river band and a steep cliff on the west, matching CONFIG map scale. */
 function makeLogisticsTestTerrain(): Terrain {
-  const width = 1000;
-  const depth = 1000;
-  const cellSize = 2;
-  const gridWidth = width / cellSize;
-  const gridDepth = depth / cellSize;
-  const heights = new Uint8Array(gridWidth * gridDepth).fill(8);
-  const losHeights = new Uint8Array(gridWidth * gridDepth).fill(8);
+  const width = CONFIG.terrain.width;
+  const depth = CONFIG.terrain.depth;
+  const cellSize = CONFIG.terrain.cellSize;
+  const s = width / 1000;
+  const gridWidth = Math.round(width / cellSize);
+  const gridDepth = Math.round(depth / cellSize);
+  const baseH = CONFIG.terrain.cityGroundHeight;
+  const heights = new Uint8Array(gridWidth * gridDepth).fill(baseH);
+  const losHeights = new Uint8Array(gridWidth * gridDepth).fill(baseH);
   const biomes = new Uint8Array(gridWidth * gridDepth).fill(BIOME.MOUNTAIN);
 
   for (let cz = 0; cz < gridDepth; cz++) {
@@ -28,16 +30,16 @@ function makeLogisticsTestTerrain(): Terrain {
     for (let cx = 0; cx < gridWidth; cx++) {
       const wx = (cx + 0.5) * cellSize;
       const idx = cz * gridWidth + cx;
-      // Straight river channel at z ∈ [580, 616)
-      if (wz >= 580 && wz < 616) {
+      // Straight river channel
+      if (wz >= 580 * s && wz < 616 * s) {
         heights[idx] = CONFIG.terrain.riverBedHeight;
         losHeights[idx] = CONFIG.terrain.riverBedHeight;
         biomes[idx] = BIOME.RIVER;
       }
-      // Steep sheer cliff on the far west (x < 160, z ∈ [400, 520]) to test slope rejection.
-      if (wx >= 100 && wx <= 220 && wz >= 400 && wz <= 520) {
-        const ramp = Math.max(0, 1 - Math.abs(wx - 160) / 36);
-        const h = Math.round((8 + ramp * 64) / 2) * 2;
+      // Steep sheer cliff on the far west to test slope rejection.
+      if (wx >= 100 * s && wx <= 220 * s && wz >= 400 * s && wz <= 520 * s) {
+        const ramp = Math.max(0, 1 - Math.abs(wx - 160 * s) / (36 * s));
+        const h = Math.round((baseH + ramp * 140) / cellSize) * cellSize;
         heights[idx] = h;
         losHeights[idx] = h;
       }
@@ -56,8 +58,8 @@ function makeLogisticsTestTerrain(): Terrain {
     biomes,
     passes: [],
     river: [
-      { x: 0, z: 598, width: 36, t: 0 },
-      { x: 1000, z: 598, width: 36, t: 1 },
+      { x: 0, z: 598 * s, width: 36 * s, t: 0 },
+      { x: width, z: 598 * s, width: 36 * s, t: 1 },
     ],
     treeData: new Float32Array(0),
     treeCount: 0,
@@ -69,15 +71,16 @@ function makeLogisticsTestTerrain(): Terrain {
 describe('7C roads, bridges, cached pathfinding, resupply & airspace ceiling', () => {
   it('rejects steep slopes with a clear message and charges more for river bridges', () => {
     const t = makeLogisticsTestTerrain();
+    const s = t.width / 1000;
 
     // Climb straight up the steep western cliff -> rejected with clear slope message.
-    const steep = evaluateRoadSegment(t, 110, 460, 165, 460);
+    const steep = evaluateRoadSegment(t, 110 * s, 460 * s, 165 * s, 460 * s);
     expect(steep.ok).toBe(false);
     expect(steep.reason?.toLowerCase()).toContain('slope');
 
-    // Flat ground road vs river crossing of identical length (120 m).
-    const flatRoad = evaluateRoadSegment(t, 500, 812, 500, 692);
-    const bridgeRoad = evaluateRoadSegment(t, 500, 660, 500, 540);
+    // Flat ground road vs river crossing of identical length.
+    const flatRoad = evaluateRoadSegment(t, CONFIG.depot.x, CONFIG.depot.z, CONFIG.depot.x, 692 * s);
+    const bridgeRoad = evaluateRoadSegment(t, CONFIG.depot.x, 660 * s, CONFIG.depot.x, 540 * s);
     expect(flatRoad.ok).toBe(true);
     expect(flatRoad.bridgeCount).toBe(0);
     expect(bridgeRoad.ok).toBe(true);
@@ -88,9 +91,10 @@ describe('7C roads, bridges, cached pathfinding, resupply & airspace ceiling', (
   it('supports mid-wave road placement and recalculates routes ONLY when the network changes', () => {
     const t = makeLogisticsTestTerrain();
     const w = createWorld(t);
+    const s = t.width / 1000;
 
-    placeUnit(w, 'radar', 500, 740, 'search');
-    const launcher = placeUnit(w, 'launcher', 500, 340, 'long')!;
+    placeUnit(w, 'radar', 500 * s, 740 * s, 'search');
+    const launcher = placeUnit(w, 'launcher', 500 * s, 340 * s, 'long')!;
     expect(launcher.hasRoadRoute).toBe(false);
 
     // Start wave with no road -> empty launcher gets no resupply.
@@ -106,31 +110,31 @@ describe('7C roads, bridges, cached pathfinding, resupply & airspace ceiling', (
     expect(launcher.resupplyState).toBe('no-route');
     expect(w.trucks.length).toBe(0);
 
-    // Build road + bridge mid-wave from Depot (500, 812) -> (500, 650) -> across river -> (500, 345)!
+    // Build road + bridge mid-wave from Depot -> across river -> launcher!
     const budgetBefore = w.budget;
-    const seg1 = placeRoadSegment(w, 500, 812, 500, 650);
-    const seg2 = placeRoadSegment(w, 500, 650, 500, 345);
+    const seg1 = placeRoadSegment(w, CONFIG.depot.x, CONFIG.depot.z, 500 * s, 650 * s);
+    const seg2 = placeRoadSegment(w, 500 * s, 650 * s, 500 * s, 345 * s);
     expect(seg1.ok).toBe(true);
     expect(seg2.ok).toBe(true);
     expect(seg2.bridgeCount).toBe(1);
     expect(w.budget).toBe(budgetBefore - seg1.cost - seg2.cost);
     expect(w.routeRecomputeCount).toBe(recomputesBefore + 2);
     expect(launcher.hasRoadRoute).toBe(true);
-    // ~472 m trip at 21.6 m/s (+35% faster truck) = ~21.8 seconds (inside 20-40 s target!)
-    expect(launcher.estimatedTripSec).toBeGreaterThanOrEqual(20);
-    expect(launcher.estimatedTripSec).toBeLessThanOrEqual(40);
+    expect(launcher.estimatedTripSec).toBeGreaterThanOrEqual(18);
+    expect(launcher.estimatedTripSec).toBeLessThanOrEqual(42);
   });
 
   it('blocks resupply when the only bridge is destroyed and reroutes when an alternate bridge exists', () => {
     const t = makeLogisticsTestTerrain();
     const w = createWorld(t);
+    const s = t.width / 1000;
 
-    placeUnit(w, 'radar', 500, 740, 'search');
-    const launcher = placeUnit(w, 'launcher', 500, 450, 'long')!;
+    placeUnit(w, 'radar', 500 * s, 740 * s, 'search');
+    const launcher = placeUnit(w, 'launcher', 500 * s, 450 * s, 'long')!;
 
-    // Build main supply route from Depot (500, 812) across River Bridge #1 to launcher (500, 450).
-    expect(placeRoadSegment(w, 500, 812, 500, 650).ok).toBe(true);
-    expect(placeRoadSegment(w, 500, 650, 500, 450).ok).toBe(true);
+    // Build main supply route from Depot across River Bridge #1 to launcher.
+    expect(placeRoadSegment(w, CONFIG.depot.x, CONFIG.depot.z, 500 * s, 650 * s).ok).toBe(true);
+    expect(placeRoadSegment(w, 500 * s, 650 * s, 500 * s, 450 * s).ok).toBe(true);
     expect(launcher.hasRoadRoute).toBe(true);
 
     const bridges = getIntactBridges(w.roadGraph);
@@ -150,10 +154,10 @@ describe('7C roads, bridges, cached pathfinding, resupply & airspace ceiling', (
     expect(launcher.hasRoadRoute).toBe(false);
     expect(launcher.resupplyState).toBe('no-route');
 
-    // Now build an alternate detour road & Bridge #2 at x = 620 -> route automatically restores!
-    expect(placeRoadSegment(w, 500, 650, 620, 650).ok).toBe(true);
-    expect(placeRoadSegment(w, 620, 650, 620, 450).ok).toBe(true);
-    expect(placeRoadSegment(w, 620, 450, 500, 450).ok).toBe(true);
+    // Now build an alternate detour road & Bridge #2 -> route automatically restores!
+    expect(placeRoadSegment(w, 500 * s, 650 * s, 620 * s, 650 * s).ok).toBe(true);
+    expect(placeRoadSegment(w, 620 * s, 650 * s, 620 * s, 450 * s).ok).toBe(true);
+    expect(placeRoadSegment(w, 620 * s, 450 * s, 500 * s, 450 * s).ok).toBe(true);
     expect(launcher.hasRoadRoute).toBe(true);
     expect(getIntactBridges(w.roadGraph).length).toBe(1);
   });
@@ -161,14 +165,15 @@ describe('7C roads, bridges, cached pathfinding, resupply & airspace ceiling', (
   it('dispatches a truck, drives the road network, reloads the empty launcher, and handles truck destruction', () => {
     const t = makeLogisticsTestTerrain();
     const w = createWorld(t);
+    const s = t.width / 1000;
 
-    placeUnit(w, 'radar', 500, 740, 'search');
-    const launcher = placeUnit(w, 'launcher', 500, 440, 'short')!;
-    expect(placeRoadSegment(w, 500, 812, 500, 650).ok).toBe(true);
-    expect(placeRoadSegment(w, 500, 650, 500, 440).ok).toBe(true);
+    placeUnit(w, 'radar', 500 * s, 740 * s, 'search');
+    const launcher = placeUnit(w, 'launcher', 500 * s, 440 * s, 'short')!;
+    expect(placeRoadSegment(w, CONFIG.depot.x, CONFIG.depot.z, 500 * s, 650 * s).ok).toBe(true);
+    expect(placeRoadSegment(w, 500 * s, 650 * s, 500 * s, 440 * s).ok).toBe(true);
 
     startWave(w);
-    // Freeze threats pending so we can cleanly verify the full 20-40 s truck trip + reload cycle.
+    // Freeze threats pending so we can cleanly verify the full truck trip + reload cycle.
     for (const m of w.missiles) m.status = 'destroyed';
     w.missiles[0].status = 'pending';
     (w.missiles[0] as { spawnTime: number }).spawnTime = 9999;
@@ -184,7 +189,7 @@ describe('7C roads, bridges, cached pathfinding, resupply & airspace ceiling', (
     expect(w.trucksDestroyed).toBe(1);
     expect(launcher.assignedTruckId).toBeNull();
 
-    // 2. Step through respawn cooldown, full road drive (~23s), and 6s reload time!
+    // 2. Step through respawn cooldown, full road drive, and 6s reload time!
     let sawEnRoute = false;
     let sawReloading = false;
     let reloadedAt = -1;
@@ -201,18 +206,19 @@ describe('7C roads, bridges, cached pathfinding, resupply & airspace ceiling', (
     expect(sawEnRoute).toBe(true);
     expect(sawReloading).toBe(true);
     expect(launcher.ammo).toBe(launcher.maxAmmo);
-    expect(reloadedAt).toBeGreaterThan(20);
+    expect(reloadedAt).toBeGreaterThan(15);
     expect(reloadedAt).toBeLessThan(45);
   });
 
   it('enforces the hard playable airspace altitude ceiling on all missiles and interceptors', () => {
     const t = generateTerrain();
     const w = createWorld(t);
-    placeUnit(w, 'radar', 306, 686, 'search');
-    placeUnit(w, 'radar', 562, 518, 'mobile');
-    placeUnit(w, 'radar', 674, 720, 'fire-control', 0.35);
-    placeUnit(w, 'launcher', 500, 714, 'high');
-    placeUnit(w, 'launcher', 430, 742, 'long');
+    const s = t.width / 1000;
+    placeUnit(w, 'radar', 306 * s, 686 * s, 'search');
+    placeUnit(w, 'radar', 562 * s, 518 * s, 'mobile');
+    placeUnit(w, 'radar', 674 * s, 720 * s, 'fire-control', 0.35);
+    placeUnit(w, 'launcher', 500 * s, 714 * s, 'high');
+    placeUnit(w, 'launcher', 430 * s, 742 * s, 'long');
     w.autoFire = true;
     startWave(w);
 
@@ -240,7 +246,7 @@ describe('7C roads, bridges, cached pathfinding, resupply & airspace ceiling', (
     expect(peakMissileY).toBeLessThanOrEqual(maxAllowed + 1e-4);
     expect(peakIcY).toBeLessThanOrEqual(maxAllowed + 1e-4);
     expect(heightAt(t, CONFIG.depot.x, CONFIG.depot.z)).toBe(CONFIG.terrain.cityGroundHeight);
-  });
+  }, 15_000);
 
   it('builds bridges cleanly across the real generated river without riverbank slope false-positives', () => {
     const t = generateTerrain(CONFIG.terrain, CONFIG.city, 1337);

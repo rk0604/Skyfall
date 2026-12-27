@@ -68,104 +68,106 @@ export interface Missile {
 }
 
 /**
- * Build the 9 threat approach corridors converging on the city (500, 875),
- * adapting the western mountain corridors (0..2) to thread the active map's
- * seeded mountain passes cleanly on any seed!
+ * Build the 9 threat approach corridors converging on the city, scaling cleanly
+ * to the configured map size and adapting western corridors to the seeded passes.
  */
 function buildWaypointsForTerrain(terrain?: Terrain): [number, number][][] {
-  const p0 = terrain?.passes[0] ?? { x: 140, z: 255 };
-  const p1 = terrain?.passes[1] ?? { x: 306, z: 255 };
+  const s = (terrain?.width ?? CONFIG.terrain.width) / 1000;
+  const cx = CONFIG.city.x;
+  const cz = CONFIG.city.z;
+  const p0 = terrain?.passes[0] ?? { x: 140 * s, z: 255 * s };
+  const p1 = terrain?.passes[1] ?? { x: 306 * s, z: 255 * s };
 
   return [
     // 0: Mountain West Pass -> alpine west flank -> city
     [
-      [p0.x - 8, -30],
-      [p0.x, Math.max(80, p0.z - 100)],
-      [p0.x, p0.z + 75],
-      [Math.min(340, p0.x + 88), 528],
-      [236, 700],
-      [368, 820],
-      [500, 875],
+      [p0.x - 8 * s, -30 * s],
+      [p0.x, Math.max(80 * s, p0.z - 100 * s)],
+      [p0.x, p0.z + 75 * s],
+      [Math.min(340 * s, p0.x + 88 * s), 528 * s],
+      [236 * s, 700 * s],
+      [368 * s, 820 * s],
+      [cx, cz],
     ],
     // 1: Mountain Inner Pass -> valley corridor -> city
     [
-      [p1.x, -30],
-      [p1.x, Math.max(85, p1.z - 95)],
-      [p1.x, p1.z + 80],
-      [Math.max(190, p1.x - 52), 506],
-      [374, 672],
-      [438, 805],
-      [500, 875],
+      [p1.x, -30 * s],
+      [p1.x, Math.max(85 * s, p1.z - 95 * s)],
+      [p1.x, p1.z + 80 * s],
+      [Math.max(190 * s, p1.x - 52 * s), 506 * s],
+      [374 * s, 672 * s],
+      [438 * s, 805 * s],
+      [cx, cz],
     ],
     // 2: Mountain West Pass -> far western sweep -> city
     [
-      [p0.x + 6, -30],
-      [p0.x, Math.max(80, p0.z - 100)],
-      [p0.x, p0.z + 75],
-      [96, 542],
-      [215, 778],
-      [375, 854],
-      [500, 875],
+      [p0.x + 6 * s, -30 * s],
+      [p0.x, Math.max(80 * s, p0.z - 100 * s)],
+      [p0.x, p0.z + 75 * s],
+      [96 * s, 542 * s],
+      [215 * s, 778 * s],
+      [375 * s, 854 * s],
+      [cx, cz],
     ],
     // 3: Jungle West Canopy -> clearing hops -> city
     [
-      [438, -30],
-      [438, 180],
-      [465, 348],
-      [424, 535],
-      [438, 708],
-      [480, 812],
-      [500, 875],
+      [438 * s, -30 * s],
+      [438 * s, 180 * s],
+      [465 * s, 348 * s],
+      [424 * s, 535 * s],
+      [438 * s, 708 * s],
+      [480 * s, 812 * s],
+      [cx, cz],
     ],
     // 4: Jungle Center Canopy -> deep canopy corridor -> city
     [
-      [542, -30],
-      [548, 195],
-      [570, 390],
-      [548, 576],
-      [528, 722],
-      [514, 820],
-      [500, 875],
+      [542 * s, -30 * s],
+      [548 * s, 195 * s],
+      [570 * s, 390 * s],
+      [548 * s, 576 * s],
+      [528 * s, 722 * s],
+      [514 * s, 820 * s],
+      [cx, cz],
     ],
     // 5: Jungle East Edge -> canopy-to-beach border -> city
     [
-      [638, -30],
-      [632, 208],
-      [612, 424],
-      [598, 610],
-      [562, 756],
-      [520, 834],
-      [500, 875],
+      [638 * s, -30 * s],
+      [632 * s, 208 * s],
+      [612 * s, 424 * s],
+      [598 * s, 610 * s],
+      [562 * s, 756 * s],
+      [520 * s, 834 * s],
+      [cx, cz],
     ],
     // 6: Sea-Skimmer Near Shore (East Ocean -> sandy beach -> city)
     [
-      [806, -30],
-      [806, 222],
-      [792, 465],
-      [750, 660],
-      [660, 785],
-      [576, 846],
-      [500, 875],
+      [806 * s, -30 * s],
+      [806 * s, 222 * s],
+      [792 * s, 465 * s],
+      [750 * s, 660 * s],
+      [660 * s, 785 * s],
+      [576 * s, 846 * s],
+      [cx, cz],
     ],
     // 7: Sea-Skimmer Deep Ocean Flank -> southern bay -> city
     [
-      [930, -30],
-      [924, 256],
-      [896, 514],
-      [820, 715],
-      [715, 832],
-      [604, 868],
-      [500, 875],
+      [930 * s, -30 * s],
+      [924 * s, 256 * s],
+      [896 * s, 514 * s],
+      [820 * s, 715 * s],
+      [715 * s, 832 * s],
+      [604 * s, 868 * s],
+      [cx, cz],
     ],
     // 8: Sea-to-Jungle Cut-In -> coastal bluff gap -> city
     [
-      [860, -30],
-      [848, 215],
-      [792, 424],
-      [688, 618],
-      [612, 756],
-      [548, 834],
-      [500, 875],
+      [860 * s, -30 * s],
+      [848 * s, 215 * s],
+      [792 * s, 424 * s],
+      [688 * s, 618 * s],
+      [612 * s, 756 * s],
+      [548 * s, 834 * s],
+      [cx, cz],
     ],
   ];
 }
@@ -260,9 +262,10 @@ export function buildRoute(
     const nx = -tz / tLen;
     const nz = tx / tLen;
 
+    const s = CONFIG.terrain.width / 1000;
     const endFade = Math.sin(u * Math.PI);
     const passDist = Math.abs(cur.z - CONFIG.terrain.ridge.centerZ);
-    const passFade = Math.min(1, Math.max(0.15, (passDist - 14) / 48));
+    const passFade = Math.min(1, Math.max(0.15, (passDist - 14 * s) / (48 * s)));
     const latOffset =
       Math.sin(u * Math.PI * 2 * def.lateralCycles + phaseOffset) *
       def.lateralAmp *
@@ -412,13 +415,16 @@ export function createWave(
   let assignedPlane = false;
   let assignedBridge = false;
 
-  const steerToPoint = (base: [number, number][], tx: number, tz: number): [number, number][] => [
-    base[0],
-    base[1],
-    base[2],
-    [(base[2][0] + tx) * 0.5, Math.min(tz - 90, (base[2][1] + tz) * 0.5)],
-    [tx, tz],
-  ];
+    const steerToPoint = (base: [number, number][], tx: number, tz: number): [number, number][] => {
+      const s = CONFIG.terrain.width / 1000;
+      return [
+        base[0],
+        base[1],
+        base[2],
+        [(base[2][0] + tx) * 0.5, Math.min(tz - 90 * s, (base[2][1] + tz) * 0.5)],
+        [tx, tz],
+      ];
+    };
 
   for (let i = 0; i < count; i++) {
     const routeIndex = routeOrder[i % routeOrder.length];

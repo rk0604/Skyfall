@@ -123,10 +123,12 @@ export class FacilitiesView {
       depthTest: false,
     });
 
+    const acScale = CONFIG.terrain.width >= 3000 ? 6.2 : 2.6;
+    const rafScale = CONFIG.terrain.width >= 3000 ? 3.0 : 1.25;
     for (let i = 0; i < MAX_CIVILIAN_SLOTS; i++) {
       const root = new THREE.Group();
       const body = new THREE.Mesh(this.airlinerGeom, this.sharedUnitMat);
-      body.scale.setScalar(2.6);
+      body.scale.setScalar(acScale);
       body.frustumCulled = false;
       root.add(body);
       root.visible = false;
@@ -145,13 +147,13 @@ export class FacilitiesView {
       const highRig = buildRafaleModel(false);
       const highPivot = new THREE.Group();
       highPivot.rotation.y = Math.PI;
-      highPivot.scale.setScalar(1.25);
+      highPivot.scale.setScalar(rafScale);
       highPivot.add(highRig.root);
 
       const lowRig = buildRafaleLowModel(false);
       const lowPivot = new THREE.Group();
       lowPivot.rotation.y = Math.PI;
-      lowPivot.scale.setScalar(1.25);
+      lowPivot.scale.setScalar(rafScale);
       lowPivot.add(lowRig.root);
       lowPivot.visible = false;
 
@@ -242,32 +244,35 @@ export class FacilitiesView {
     // =========================================================================
     // 1. AIRPORT APRON, TAXIWAY & RUNWAY
     // =========================================================================
+    const fs = CONFIG.terrain.width >= 3000 ? 2.5 : 1.0;
     const rwMidX = (A.runwayStartX + A.runwayEndX) * 0.5;
     const rwLen = A.runwayEndX - A.runwayStartX;
+    const taxiZ = A.runwayZ - 12 * fs;
+    const apronZ = A.runwayZ - 26 * fs;
     // Concrete apron pad under buildings & taxiway
-    push(A.x, gy + 0.2, 854, 152, 0.4, 34, 0x64748b);
+    push(A.x, gy + 0.3, apronZ, rwLen + 20 * fs, 0.6, 36 * fs, 0x64748b);
     // Taxiway yellow guide line & runway connectors
-    push(A.x, gy + 0.44, 868, 140, 0.12, 1.2, 0xfacc15);
-    push(A.runwayStartX + 6, gy + 0.3, 874, 12, 0.45, 14, 0x475569);
-    push(A.runwayEndX - 10, gy + 0.3, 874, 12, 0.45, 14, 0x475569);
+    push(A.x, gy + 0.72, taxiZ, rwLen - 6 * fs, 0.16, 1.4 * fs, 0xfacc15);
+    push(A.runwayStartX + 7 * fs, gy + 0.45, (taxiZ + A.runwayZ) * 0.5, 12 * fs, 0.65, 14 * fs, 0x475569);
+    push(A.runwayEndX - 10 * fs, gy + 0.45, (taxiZ + A.runwayZ) * 0.5, 12 * fs, 0.65, 14 * fs, 0x475569);
 
     // Main runway asphalt strip
-    push(rwMidX, gy + 0.3, A.runwayZ, rwLen + 12, 0.55, A.runwayWidth, 0x1e293b);
+    push(rwMidX, gy + 0.45, A.runwayZ, rwLen + 14 * fs, 0.85, A.runwayWidth, 0x1e293b);
     // White threshold piano keys on west & east ends
     for (let dz = -6; dz <= 6; dz += 3) {
-      push(A.runwayStartX + 4, gy + 0.62, A.runwayZ + dz, 7, 0.1, 1.3, 0xf8fafc);
-      push(A.runwayEndX - 4, gy + 0.62, A.runwayZ + dz, 7, 0.1, 1.3, 0xf8fafc);
+      push(A.runwayStartX + 4 * fs, gy + 0.96, A.runwayZ + dz * fs, 7 * fs, 0.14, 1.3 * fs, 0xf8fafc);
+      push(A.runwayEndX - 4 * fs, gy + 0.96, A.runwayZ + dz * fs, 7 * fs, 0.14, 1.3 * fs, 0xf8fafc);
     }
     // White dashed centerline
-    for (let x = A.runwayStartX + 18; x <= A.runwayEndX - 18; x += 14) {
-      push(x, gy + 0.62, A.runwayZ, 7, 0.1, 0.9, 0xe2e8f0);
+    for (let x = A.runwayStartX + 18 * fs; x <= A.runwayEndX - 18 * fs; x += 14 * fs) {
+      push(x, gy + 0.96, A.runwayZ, 7 * fs, 0.14, 0.9 * fs, 0xe2e8f0);
     }
     // Runway blast craters + red closed X markers when damaged
     if (ap.runwayDamaged) {
-      push(rwMidX - 12, gy + 0.85, A.runwayZ, 16, 0.7, 13, 0x18181b);
-      push(rwMidX + 16, gy + 0.78, A.runwayZ + 2, 12, 0.6, 10, 0x27272a);
-      push(rwMidX - 12, gy + 1.25, A.runwayZ, 14, 0.3, 2.2, 0xef4444);
-      push(rwMidX - 12, gy + 1.25, A.runwayZ, 2.2, 0.3, 14, 0xef4444);
+      push(rwMidX - 12 * fs, gy + 1.1, A.runwayZ, 16 * fs, 0.9, 13 * fs, 0x18181b);
+      push(rwMidX + 16 * fs, gy + 1.0, A.runwayZ + 2 * fs, 12 * fs, 0.8, 10 * fs, 0x27272a);
+      push(rwMidX - 12 * fs, gy + 1.6, A.runwayZ, 14 * fs, 0.4, 2.2 * fs, 0xef4444);
+      push(rwMidX - 12 * fs, gy + 1.6, A.runwayZ, 2.2 * fs, 0.4, 14 * fs, 0xef4444);
     }
 
     // =========================================================================
@@ -277,15 +282,14 @@ export class FacilitiesView {
     if (terminal) {
       const { x, z } = terminal.pos;
       if (!terminal.destroyed) {
-        push(x, gy + 4.0, z, 36, 7.5, 14, 0xe2e8f0);
-        push(x, gy + 8.3, z, 38, 1.3, 15.5, 0x3b82f6);
-        push(x, gy + 4.2, z + 7.2, 30, 3.8, 0.4, 0x7dd3fc); // glass concourse facade
-        // Twin boarding jetways
-        push(x - 10, gy + 2.6, z + 10, 3.2, 2.6, 6, 0x94a3b8);
-        push(x + 10, gy + 2.6, z + 10, 3.2, 2.6, 6, 0x94a3b8);
+        push(x, gy + 4.0 * fs, z, 36 * fs, 7.5 * fs, 14 * fs, 0xe2e8f0);
+        push(x, gy + 8.3 * fs, z, 38 * fs, 1.3 * fs, 15.5 * fs, 0x3b82f6);
+        push(x, gy + 4.2 * fs, z + 7.2 * fs, 30 * fs, 3.8 * fs, 0.6 * fs, 0x7dd3fc);
+        push(x - 10 * fs, gy + 2.6 * fs, z + 10 * fs, 3.2 * fs, 2.6 * fs, 6 * fs, 0x94a3b8);
+        push(x + 10 * fs, gy + 2.6 * fs, z + 10 * fs, 3.2 * fs, 2.6 * fs, 6 * fs, 0x94a3b8);
       } else {
-        push(x, gy + 1.4, z, 34, 2.6, 13, 0x27272a);
-        push(x - 6, gy + 2.6, z + 2, 12, 1.8, 6, 0x3f3f46);
+        push(x, gy + 1.4 * fs, z, 34 * fs, 2.6 * fs, 13 * fs, 0x27272a);
+        push(x - 6 * fs, gy + 2.6 * fs, z + 2 * fs, 12 * fs, 1.8 * fs, 6 * fs, 0x3f3f46);
       }
     }
 
@@ -293,15 +297,15 @@ export class FacilitiesView {
     if (tower) {
       const { x, z } = tower.pos;
       if (!tower.destroyed) {
-        push(x, gy + 2.5, z, 11, 5, 11, 0xcbd5e1);
-        push(x, gy + 10.5, z, 6.2, 11.5, 6.2, 0x94a3b8);
-        push(x, gy + 17.5, z, 10.5, 3.2, 10.5, 0x38bdf8); // glass ATC cab
-        push(x, gy + 19.6, z, 11.4, 1.2, 11.4, 0x334155);
-        push(x, gy + 21.8, z, 1.2, 3.4, 1.2, 0xf8fafc);
-        push(x, gy + 23.8, z, 1.8, 1.2, 1.8, 0xef4444); // beacon
+        push(x, gy + 2.5 * fs, z, 11 * fs, 5 * fs, 11 * fs, 0xcbd5e1);
+        push(x, gy + 10.5 * fs, z, 6.2 * fs, 11.5 * fs, 6.2 * fs, 0x94a3b8);
+        push(x, gy + 17.5 * fs, z, 10.5 * fs, 3.2 * fs, 10.5 * fs, 0x38bdf8);
+        push(x, gy + 19.6 * fs, z, 11.4 * fs, 1.2 * fs, 11.4 * fs, 0x334155);
+        push(x, gy + 21.8 * fs, z, 1.2 * fs, 3.4 * fs, 1.2 * fs, 0xf8fafc);
+        push(x, gy + 23.8 * fs, z, 1.8 * fs, 1.2 * fs, 1.8 * fs, 0xef4444);
       } else {
-        push(x, gy + 2.0, z, 11, 3.8, 11, 0x27272a);
-        push(x + 2, gy + 4.2, z - 1, 5, 2.2, 5, 0x3f3f46);
+        push(x, gy + 2.0 * fs, z, 11 * fs, 3.8 * fs, 11 * fs, 0x27272a);
+        push(x + 2 * fs, gy + 4.2 * fs, z - 1 * fs, 5 * fs, 2.2 * fs, 5 * fs, 0x3f3f46);
       }
     }
 
@@ -309,15 +313,15 @@ export class FacilitiesView {
     if (hangars) {
       const { x, z } = hangars.pos;
       if (!hangars.destroyed) {
-        for (const ox of [-11, 11]) {
-          push(x + ox, gy + 4.2, z, 18, 8.2, 16, 0x64748b);
-          push(x + ox, gy + 9.0, z, 15, 2.0, 16.4, 0x475569);
-          push(x + ox, gy + 3.2, z + 8.1, 13, 6.2, 0.5, 0x1e293b); // hangar door bay
-          push(x + ox, gy + 6.8, z + 8.2, 14, 0.9, 0.5, 0xf59e0b); // amber safety stripe
+        for (const ox of [-11 * fs, 11 * fs]) {
+          push(x + ox, gy + 4.2 * fs, z, 18 * fs, 8.2 * fs, 16 * fs, 0x64748b);
+          push(x + ox, gy + 9.0 * fs, z, 15 * fs, 2.0 * fs, 16.4 * fs, 0x475569);
+          push(x + ox, gy + 3.2 * fs, z + 8.1 * fs, 13 * fs, 6.2 * fs, 0.6 * fs, 0x1e293b);
+          push(x + ox, gy + 6.8 * fs, z + 8.2 * fs, 14 * fs, 0.9 * fs, 0.6 * fs, 0xf59e0b);
         }
       } else {
-        push(x - 10, gy + 1.5, z, 17, 2.8, 15, 0x27272a);
-        push(x + 10, gy + 1.3, z, 16, 2.4, 14, 0x3f3f46);
+        push(x - 10 * fs, gy + 1.5 * fs, z, 17 * fs, 2.8 * fs, 15 * fs, 0x27272a);
+        push(x + 10 * fs, gy + 1.3 * fs, z, 16 * fs, 2.4 * fs, 14 * fs, 0x3f3f46);
       }
     }
 
@@ -332,28 +336,28 @@ export class FacilitiesView {
     const trimCol = ppOffline ? 0xef4444 : ppDamaged ? 0xf59e0b : 0x38bdf8;
 
     // Industrial concrete foundation
-    push(px, gy + 0.25, pz, 76, 0.5, 64, 0x52525b);
+    push(px, gy + 0.35, pz, 76 * fs, 0.7, 64 * fs, 0x52525b);
     // Main turbine hall
-    push(px - 10, gy + 5.5, pz + 10, 34, 10.5, 20, 0x64748b);
-    push(px - 10, gy + 11.4, pz + 10, 35, 1.4, 21, 0x334155);
-    push(px - 10, gy + 8.0, pz + 20.3, 28, 1.5, 0.5, trimCol);
+    push(px - 10 * fs, gy + 5.5 * fs, pz + 10 * fs, 34 * fs, 10.5 * fs, 20 * fs, 0x64748b);
+    push(px - 10 * fs, gy + 11.4 * fs, pz + 10 * fs, 35 * fs, 1.4 * fs, 21 * fs, 0x334155);
+    push(px - 10 * fs, gy + 8.0 * fs, pz + 20.3 * fs, 28 * fs, 1.5 * fs, 0.7 * fs, trimCol);
 
     // Two stepped voxel cooling towers (north-east side)
     for (const [tx, tz] of [
-      [px - 14, pz - 14],
-      [px + 14, pz - 14],
+      [px - 14 * fs, pz - 14 * fs],
+      [px + 14 * fs, pz - 14 * fs],
     ]) {
       const intactH = ppOffline ? 0.45 : ppDamaged ? 0.78 : 1.0;
-      push(tx, gy + 4 * intactH, tz, 19, 8 * intactH, 19, wallCol);
-      push(tx, gy + 11 * intactH, tz, 15.5, 7 * intactH, 15.5, wallCol);
-      push(tx, gy + 17.5 * intactH, tz, 13.5, 6 * intactH, 13.5, wallCol);
-      push(tx, gy + 21 * intactH, tz, 14.5, 1.4, 14.5, ppDamaged ? 0x27272a : 0xe7e5e4);
+      push(tx, gy + 4 * fs * intactH, tz, 19 * fs, 8 * fs * intactH, 19 * fs, wallCol);
+      push(tx, gy + 11 * fs * intactH, tz, 15.5 * fs, 7 * fs * intactH, 15.5 * fs, wallCol);
+      push(tx, gy + 17.5 * fs * intactH, tz, 13.5 * fs, 6 * fs * intactH, 13.5 * fs, wallCol);
+      push(tx, gy + 21 * fs * intactH, tz, 14.5 * fs, 1.4 * fs, 14.5 * fs, ppDamaged ? 0x27272a : 0xe7e5e4);
     }
 
     // Transformer substation & switchyard pylons
     for (let i = 0; i < 3; i++) {
-      push(px + 20, gy + 3.2, pz + 4 + i * 8, 9, 5.8, 5.5, 0x475569);
-      push(px + 20, gy + 6.6, pz + 4 + i * 8, 6, 1.2, 2.5, ppOffline ? 0xef4444 : 0xd97706);
+      push(px + 20 * fs, gy + 3.2 * fs, pz + (4 + i * 8) * fs, 9 * fs, 5.8 * fs, 5.5 * fs, 0x475569);
+      push(px + 20 * fs, gy + 6.6 * fs, pz + (4 + i * 8) * fs, 6 * fs, 1.2 * fs, 2.5 * fs, ppOffline ? 0xef4444 : 0xd97706);
     }
 
     this.buildingMesh.count = idx;
@@ -447,10 +451,11 @@ export class FacilitiesView {
 
     const P = CONFIG.powerPlant;
     const gy = P.groundY;
+    const fs = CONFIG.terrain.width >= 3000 ? 2.5 : 1.0;
     const ppDamaged = world.powerPlant.hp < world.powerPlant.maxHp;
     const sources: { x: number; y: number; z: number; dark: boolean }[] = [
-      { x: P.x - 14, y: gy + (ppDamaged ? 17 : 22), z: P.z - 14, dark: ppDamaged },
-      { x: P.x + 14, y: gy + (ppDamaged ? 17 : 22), z: P.z - 14, dark: ppDamaged },
+      { x: P.x - 14 * fs, y: gy + (ppDamaged ? 17 : 22) * fs, z: P.z - 14 * fs, dark: ppDamaged },
+      { x: P.x + 14 * fs, y: gy + (ppDamaged ? 17 : 22) * fs, z: P.z - 14 * fs, dark: ppDamaged },
     ];
 
     if (world.airport.runwayDamaged) {
@@ -467,11 +472,11 @@ export class FacilitiesView {
       for (let k = 0; k < perSource && idx < MAX_SMOKE_PUFFS; k++) {
         const t = (this.smokeElapsed + k / perSource + s * 0.17) % 1;
         this.dummy.position.set(
-          src.x + Math.sin(t * 6.28 + s) * 3.5 + t * 5.0,
-          src.y + t * 28,
-          src.z + Math.cos(t * 6.28 + s) * 2.5,
+          src.x + Math.sin(t * 6.28 + s) * 3.5 * fs + t * 5.0 * fs,
+          src.y + t * 28 * fs,
+          src.z + Math.cos(t * 6.28 + s) * 2.5 * fs,
         );
-        const sc = (2.4 + t * 4.8) * (1 - t * 0.35);
+        const sc = (2.4 + t * 4.8) * fs * (1 - t * 0.35);
         this.dummy.rotation.set(t * 2, t * 3, 0);
         this.dummy.scale.setScalar(sc);
         this.dummy.updateMatrix();

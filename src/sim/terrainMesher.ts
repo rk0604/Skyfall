@@ -2,14 +2,14 @@ import { CONFIG } from '../config';
 import { hash2 } from './rng';
 import { BIOME, coastlineX } from './terrain';
 
-/** Mountain/alpine colour bands by column elevation (meters, 1000x1000 m scale). */
+/** Mountain/alpine colour bands by column elevation (meters, 4000x4000 m scale). */
 const MOUNTAIN_BANDS: { maxH: number; hex: number }[] = [
-  { maxH: 10, hex: 0x7fae4e },
-  { maxH: 18, hex: 0x6c9c42 },
-  { maxH: 26, hex: 0x5d8a3a },
-  { maxH: 38, hex: 0x7a7347 },
-  { maxH: 54, hex: 0x8a7d6b },
-  { maxH: 68, hex: 0x9a948c },
+  { maxH: 16, hex: 0x7fae4e },
+  { maxH: 32, hex: 0x6c9c42 },
+  { maxH: 48, hex: 0x5d8a3a },
+  { maxH: 72, hex: 0x7a7347 },
+  { maxH: 100, hex: 0x8a7d6b },
+  { maxH: 128, hex: 0x9a948c },
   { maxH: 999, hex: 0xeef2f5 }, // alpine snow
 ];
 
@@ -108,9 +108,9 @@ export function buildTerrainColorAoBytes(
 
       if (b === BIOME.SEA) {
         const distSea = Math.max(0, wx - shoreX);
-        if (distSea < 16) hex = 0x67e8f9;
-        else if (distSea < 60) hex = 0x0ea5e9;
-        else if (distSea < 140) hex = 0x0284c7;
+        if (distSea < 64) hex = 0x67e8f9;
+        else if (distSea < 240) hex = 0x0ea5e9;
+        else if (distSea < 560) hex = 0x0284c7;
         else hex = 0x0369a1;
         jMult = 0.5;
       } else if (b === BIOME.RIVER) {
@@ -118,12 +118,12 @@ export function buildTerrainColorAoBytes(
         hex = 0x165e73;
         jMult = 0.55;
       } else if (b === BIOME.BEACH) {
-        hex = h <= 6 ? 0xf3dfa2 : 0xe9cf86;
+        hex = h <= 12 ? 0xf3dfa2 : 0xe9cf86;
         jMult = 0.7;
       } else if (b === BIOME.JUNGLE_CANOPY) {
         hex = 0x2d5a27;
       } else if (b === BIOME.JUNGLE_CLEARING) {
-        hex = h > 22 ? 0x6f7a52 : 0x7cb342;
+        hex = h > 36 ? 0x6f7a52 : 0x7cb342;
       } else if (b === BIOME.CITY) {
         hex = 0x7ca655;
         jMult = 0.45;

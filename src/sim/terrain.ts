@@ -174,16 +174,19 @@ function boxDistance(x: number, z: number, cx: number, cz: number, hw: number, h
 
 /** Curved shoreline world x-coordinate separating the eastern beach from open ocean. */
 export function coastlineX(z: number, cfg: TerrainConfig = CONFIG.terrain): number {
-  const curve = Math.sin(z * 0.0072 + 0.4) * 35 + Math.cos(z * 0.0158) * 14;
-  const southPeninsula = smoothstep(cfg.depth * 0.68, cfg.depth * 0.92, z) * 145;
-  return cfg.jungleMaxX + 56 + curve + southPeninsula;
+  const s = cfg.width / 1000;
+  const zn = z / s;
+  const curve = (Math.sin(zn * 0.0072 + 0.4) * 35 + Math.cos(zn * 0.0158) * 14) * s;
+  const southPeninsula = smoothstep(cfg.depth * 0.68, cfg.depth * 0.92, z) * 145 * s;
+  return cfg.jungleMaxX + 56 * s + curve + southPeninsula;
 }
 
 /** Build deterministic seeded mountain range, passes, asymmetric massifs, and river centerline. */
 function buildSeededFeatures(seed: number, cfg: TerrainConfig): SeededFeatures {
   const rand = mulberry32(seed ^ 0x5bf03635);
+  const s = cfg.width / 1000;
 
-  const ridgeCenterZ = cfg.ridge.centerZ + (rand() - 0.5) * 44;
+  const ridgeCenterZ = cfg.ridge.centerZ + (rand() - 0.5) * 44 * s;
   const ridgePhase1 = rand() * Math.PI * 2;
   const ridgePhase2 = rand() * Math.PI * 2;
 
@@ -193,34 +196,34 @@ function buildSeededFeatures(seed: number, cfg: TerrainConfig): SeededFeatures {
     cfg.ridge.wobbleAmp * 0.36 * Math.cos(x * cfg.ridge.wobbleFreq * 1.68 + ridgePhase2);
 
   // 2 primary navigable mountain passes (plus a 3rd high saddle on half the seeds).
-  const pass0X = 112 + rand() * 58;
-  const pass1X = 272 + rand() * 68;
+  const pass0X = (112 + rand() * 58) * s;
+  const pass1X = (272 + rand() * 68) * s;
   const passes: TerrainPass[] = [
-    { x: pass0X, z: ridgeCrestZ(pass0X), flatWidth: 20 + rand() * 6, halfWidth: 16 + rand() * 5 },
-    { x: pass1X, z: ridgeCrestZ(pass1X), flatWidth: 20 + rand() * 6, halfWidth: 16 + rand() * 5 },
+    { x: pass0X, z: ridgeCrestZ(pass0X), flatWidth: (20 + rand() * 6) * s, halfWidth: (16 + rand() * 5) * s },
+    { x: pass1X, z: ridgeCrestZ(pass1X), flatWidth: (20 + rand() * 6) * s, halfWidth: (16 + rand() * 5) * s },
   ];
   if (rand() > 0.45) {
-    const pass2X = 196 + rand() * 44;
+    const pass2X = (196 + rand() * 44) * s;
     passes.push({
       x: pass2X,
       z: ridgeCrestZ(pass2X),
-      flatWidth: 14 + rand() * 5,
-      halfWidth: 14 + rand() * 4,
+      flatWidth: (14 + rand() * 5) * s,
+      halfWidth: (14 + rand() * 4) * s,
     });
   }
 
   // Build river centerline flowing from western mountain headwaters through central valley to sea.
-  // Stays safely north of z = 720 so City/Airport/Power-Plant pads (z ~ 865) remain untouched.
-  const headX = 122 + rand() * 78;
-  const headZ = Math.max(185, ridgeCrestZ(headX) - 18 + (rand() - 0.5) * 32);
-  const endZ = 595 + rand() * 90;
-  const endX = coastlineX(endZ, cfg) + 34;
+  // Stays safely north of City/Airport/Power-Plant pads.
+  const headX = (122 + rand() * 78) * s;
+  const headZ = Math.max(185 * s, ridgeCrestZ(headX) - 18 * s + (rand() - 0.5) * 32 * s);
+  const endZ = (595 + rand() * 90) * s;
+  const endX = coastlineX(endZ, cfg) + 34 * s;
 
   const ctrl: [number, number][] = [
     [headX, headZ],
-    [235 + rand() * 85, 395 + rand() * 75],
-    [400 + rand() * 95, 535 + rand() * 70],
-    [575 + rand() * 85, 595 + rand() * 75],
+    [(235 + rand() * 85) * s, (395 + rand() * 75) * s],
+    [(400 + rand() * 95) * s, (535 + rand() * 70) * s],
+    [(575 + rand() * 85) * s, (595 + rand() * 75) * s],
     [endX, endZ],
   ];
 
@@ -291,18 +294,18 @@ function buildSeededFeatures(seed: number, cfg: TerrainConfig): SeededFeatures {
   // Seeded asymmetric mountain massifs / spurs across the western highlands (varied heights, widths, shapes).
   const massifs: SeededMassif[] = [];
   const zones: [number, number, number, number][] = [
-    [115, 215, 445, 565], // West central spur
-    [255, 365, 415, 535], // Inner foothill massif
-    [105, 195, 625, 725], // Southwest alpine bluff
-    [250, 355, 620, 710], // South-central rocky spur
-    [175, 295, 115, 190], // Northern alpine outlier behind ridge
+    [115 * s, 215 * s, 445 * s, 565 * s], // West central spur
+    [255 * s, 365 * s, 415 * s, 535 * s], // Inner foothill massif
+    [105 * s, 195 * s, 625 * s, 725 * s], // Southwest alpine bluff
+    [250 * s, 355 * s, 620 * s, 710 * s], // South-central rocky spur
+    [175 * s, 295 * s, 115 * s, 190 * s], // Northern alpine outlier behind ridge
   ];
   const count = Math.min(cfg.ridge.massifCount, zones.length);
   for (let i = 0; i < count; i++) {
     const [xMin, xMax, zMin, zMax] = zones[i];
     const angle = rand() * Math.PI;
-    const rx = 34 + rand() * 44;
-    const rz = 22 + rand() * 34;
+    const rx = (34 + rand() * 44) * s;
+    const rz = (22 + rand() * 34) * s;
     const height =
       cfg.ridge.massifMinHeight +
       rand() * (cfg.ridge.massifMaxHeight - cfg.ridge.massifMinHeight);
@@ -314,16 +317,17 @@ function buildSeededFeatures(seed: number, cfg: TerrainConfig): SeededFeatures {
       cosA: Math.cos(angle),
       sinA: Math.sin(angle),
       height,
-      ridgeOffset: rand() * 50,
+      ridgeOffset: rand() * 50 * s,
     });
   }
 
-  // Partition river segments into 100 m Z-buckets so queryRiver checks ~6-10 segments instead of 84.
+  // Partition river segments into 10 Z-buckets so queryRiver checks ~8-12 segments instead of all.
   const bucketCount = 10;
+  const bucketSpan = cfg.depth / bucketCount;
   const riverBuckets: RiverSeg[][] = Array.from({ length: bucketCount }, () => []);
   for (const seg of riverSegs) {
-    const b0 = Math.max(0, Math.min(bucketCount - 1, Math.floor(seg.minZ / 100)));
-    const b1 = Math.max(0, Math.min(bucketCount - 1, Math.floor(seg.maxZ / 100)));
+    const b0 = Math.max(0, Math.min(bucketCount - 1, Math.floor(seg.minZ / bucketSpan)));
+    const b1 = Math.max(0, Math.min(bucketCount - 1, Math.floor(seg.maxZ / bucketSpan)));
     for (let b = b0; b <= b1; b++) riverBuckets[b].push(seg);
   }
 
@@ -346,13 +350,14 @@ function buildSeededFeatures(seed: number, cfg: TerrainConfig): SeededFeatures {
 const riverOut = { dist: 9999, halfWidth: 0 };
 
 /** Fast zero-allocation distance from world (x, z) to river centerline + local half-width. */
-function queryRiver(x: number, z: number, feat: SeededFeatures): { dist: number; halfWidth: number } {
+function queryRiver(x: number, z: number, depth: number, feat: SeededFeatures): { dist: number; halfWidth: number } {
   if (x < feat.riverMinX || x > feat.riverMaxX || z < feat.riverMinZ || z > feat.riverMaxZ) {
     riverOut.dist = 9999;
     riverOut.halfWidth = 0;
     return riverOut;
   }
-  const bIdx = Math.max(0, Math.min(feat.riverBuckets.length - 1, Math.floor(z / 100)));
+  const bucketSpan = depth / feat.riverBuckets.length;
+  const bIdx = Math.max(0, Math.min(feat.riverBuckets.length - 1, Math.floor(z / bucketSpan)));
   const segs = feat.riverBuckets[bIdx];
   let bestDistSq = 1e9;
   let bestHalfW = 0;
@@ -390,11 +395,12 @@ function sampleWorld(
 ): { height: number; biome: BiomeId } {
   const { seed } = feat;
   const { ridge, flatPads } = cfg;
+  const s = cfg.width / 1000;
   const ns = cfg.baseNoiseScale;
   const dcCity = Math.hypot(x - city.x, z - city.z);
 
   // Eastern sea transition.
-  if (x >= shoreX && dcCity > cfg.cityFlatRadius + 14) {
+  if (x >= shoreX && dcCity > cfg.cityFlatRadius + 14 * s) {
     sampleOut.height = cfg.seaLevel;
     sampleOut.biome = BIOME.SEA;
     return sampleOut;
@@ -403,7 +409,7 @@ function sampleWorld(
   let h = cfg.baseHeight + fbm(x * ns, z * ns, seed) * cfg.baseNoise;
 
   // 1. Domain-warped seeded ridged-noise mountain range (varied heights, widths, shapes & passes).
-  const mountainWeight = 1 - smoothstep(cfg.mountainMaxX - 45, cfg.mountainMaxX + 85, x);
+  const mountainWeight = 1 - smoothstep(cfg.mountainMaxX - 45 * s, cfg.mountainMaxX + 85 * s, x);
   if (mountainWeight > 0.001) {
     const crestZ =
       feat.ridgeCenterZ +
@@ -411,7 +417,7 @@ function sampleWorld(
       ridge.wobbleAmp * 0.36 * Math.cos(x * ridge.wobbleFreq * 1.68 + feat.ridgePhase2);
 
     // Vary spine width smoothly along X so peaks range from razorback ridges to broad massifs.
-    const widthMod = 0.68 + 0.78 * valueNoise(x * 0.0055 + 4.2, 1.9, seed + 7);
+    const widthMod = 0.68 + 0.78 * valueNoise((x / s) * 0.0055 + 4.2, 1.9, seed + 7);
     const localWidth = ridge.width * widthMod;
     const dz = z - crestZ;
     const envelope = Math.exp(-(dz * dz) / (2 * localWidth * localWidth));
@@ -446,6 +452,7 @@ function sampleWorld(
   }
 
   // 2. Seeded asymmetric ridged mountain spurs & foothills (varied shapes & orientations).
+  const massifNoiseScale = 0.0135 / s;
   for (let i = 0; i < feat.massifs.length; i++) {
     const m = feat.massifs[i];
     const lx = x - m.x;
@@ -457,8 +464,8 @@ function sampleWorld(
     const env = Math.exp(-0.5 * (rx * rx + rz * rz));
     if (env > 0.02) {
       const rNoise = ridgedFbm(
-        (x + m.ridgeOffset) * 0.0135,
-        (z - m.ridgeOffset) * 0.0135,
+        (x + m.ridgeOffset) * massifNoiseScale,
+        (z - m.ridgeOffset) * massifNoiseScale,
         seed + 41 + i * 7,
         2,
       );
@@ -484,26 +491,27 @@ function sampleWorld(
 
   // 5. Gentle slope down toward the eastern sandy shoreline.
   const distToShore = shoreX - x;
-  if (distToShore < 82) {
-    const shoreBlend = smoothstep(0, 82, distToShore);
-    const beachH = cfg.seaLevel + 2 + shoreBlend * 4.0;
+  const shoreSlopeWidth = 82 * s;
+  if (distToShore < shoreSlopeWidth) {
+    const shoreBlend = smoothstep(0, shoreSlopeWidth, distToShore);
+    const beachH = cfg.seaLevel + cfg.cellSize + shoreBlend * cfg.cellSize * 1.5;
     h = beachH + (h - beachH) * shoreBlend;
   }
 
   // 6. Carve the seeded river channel from the mountains down to the eastern sea.
-  const rq = queryRiver(x, z, feat);
+  const rq = queryRiver(x, z, cfg.depth, feat);
   const inRiverChannel = rq.dist <= rq.halfWidth;
   const nearRiverBank = rq.dist <= rq.halfWidth + cfg.river.bankWidth;
   if (inRiverChannel) {
     h = cfg.riverBedHeight;
   } else if (nearRiverBank) {
     const bankT = smoothstep(0, cfg.river.bankWidth, rq.dist - rq.halfWidth);
-    const edgeH = cfg.seaLevel + 2; // 6 m banks rising 2 m above water surface
+    const edgeH = cfg.seaLevel + cfg.cellSize; // banks rising 1 voxel above water surface
     h = edgeH + (h - edgeH) * bankT;
   }
 
   // 7. Guarantee flat pads for City, Airport, and Power Plant on EVERY seed!
-  const cityBlend = smoothstep(cfg.cityFlatRadius - 14, cfg.cityFlatRadius + 14, dcCity);
+  const cityBlend = smoothstep(cfg.cityFlatRadius - 24 * s, cfg.cityFlatRadius + 24 * s, dcCity);
   h = cfg.cityGroundHeight + (h - cfg.cityGroundHeight) * cityBlend;
 
   const ap = flatPads.airport;
@@ -520,18 +528,18 @@ function sampleWorld(
     h = pp.groundHeight + (h - pp.groundHeight) * ppBlend;
   }
 
-  // Quantize to 2 m vertical voxel steps so 2 m cubes stay crisp & greedy-mesh cleanly.
+  // Quantize to vertical voxel steps so cubes stay crisp & greedy-mesh cleanly.
   const stepY = cfg.cellSize;
   const quantH = Math.round(h / stepY) * stepY;
   const finalH = Math.min(cfg.maxHeight, Math.max(cfg.minHeight, quantH));
 
   // Classify biome cleanly (reusing sampleOut for zero per-cell allocations).
-  if (inRiverChannel && dAirport > 4 && dPower > 4 && dcCity > cfg.cityFlatRadius) {
+  if (inRiverChannel && dAirport > 4 * s && dPower > 4 * s && dcCity > cfg.cityFlatRadius) {
     sampleOut.height = cfg.riverBedHeight;
     sampleOut.biome = BIOME.RIVER;
     return sampleOut;
   }
-  if (dcCity <= cfg.cityFlatRadius - 6) {
+  if (dcCity <= cfg.cityFlatRadius - 6 * s) {
     sampleOut.height = cfg.cityGroundHeight;
     sampleOut.biome = BIOME.CITY;
     return sampleOut;
@@ -548,31 +556,32 @@ function sampleWorld(
   }
 
   // Beach sand strip bordering the eastern ocean.
-  if (distToShore < 60 && finalH <= 16) {
+  if (distToShore < 60 * s && finalH <= cfg.seaLevel + 16) {
     sampleOut.height = finalH;
     sampleOut.biome = BIOME.BEACH;
     return sampleOut;
   }
 
   // Central Jungle zone (open corridor kept clear immediately along the riverbanks).
-  const jungleEastEdge = shoreX - 54;
+  const jungleEastEdge = shoreX - 54 * s;
   const inJungleBand =
     x >= jungleWestEdge &&
     x < jungleEastEdge &&
-    z >= 62 &&
-    z <= 715 &&
-    dcCity > cfg.cityFlatRadius + 18 &&
+    z >= 62 * s &&
+    z <= 715 * s &&
+    dcCity > cfg.cityFlatRadius + 18 * s &&
     dAirport > ap.blend &&
     dPower > pp.blend;
 
   if (inJungleBand) {
-    if (rq.dist <= rq.halfWidth + 14) {
+    if (rq.dist <= rq.halfWidth + 14 * s) {
       sampleOut.height = finalH;
       sampleOut.biome = BIOME.JUNGLE_CLEARING;
       return sampleOut;
     }
+    const clearingNoiseScale = 0.026 / s;
     for (const c of cfg.jungleClearings) {
-      const wobble = (valueNoise(x * 0.026, z * 0.026, seed + 71) - 0.5) * 14;
+      const wobble = (valueNoise(x * clearingNoiseScale, z * clearingNoiseScale, seed + 71) - 0.5) * 14 * s;
       if (Math.hypot(x - c.x, z - c.z) <= c.radius + wobble) {
         sampleOut.height = finalH;
         sampleOut.biome = BIOME.JUNGLE_CLEARING;
@@ -580,7 +589,7 @@ function sampleWorld(
       }
     }
     sampleOut.height = finalH;
-    sampleOut.biome = finalH <= 26 ? BIOME.JUNGLE_CANOPY : BIOME.JUNGLE_CLEARING;
+    sampleOut.biome = finalH <= cfg.baseHeight + 32 ? BIOME.JUNGLE_CANOPY : BIOME.JUNGLE_CLEARING;
     return sampleOut;
   }
 
@@ -609,10 +618,11 @@ export function generateTerrain(
 
   const features = buildSeededFeatures(seed, cfg);
 
+  const s = cfg.width / 1000;
   for (let cz = 0; cz < gridDepth; cz++) {
     const wz = (cz + 0.5) * cellSize;
     const shoreX = coastlineX(wz, cfg);
-    const jungleWestEdge = cfg.mountainMaxX + Math.sin(wz * 0.0086) * 28;
+    const jungleWestEdge = cfg.mountainMaxX + Math.sin((wz / s) * 0.0086) * 28 * s;
     const rowOff = cz * gridWidth;
     for (let cx = 0; cx < gridWidth; cx++) {
       const wx = (cx + 0.5) * cellSize;
@@ -627,10 +637,12 @@ export function generateTerrain(
     }
   }
 
-  // Deterministic instanced jungle trees on JUNGLE_CANOPY cells (jittered 7-cell = 14 m grid).
+  // Deterministic instanced jungle trees on JUNGLE_CANOPY cells (jittered 10-cell = 40 m grid).
+  const treeStep = cellSize >= 4 ? 10 : 7;
+  const treeScale = cellSize >= 4 ? 1.85 : 1.0;
   const treeTmp: number[] = [];
-  for (let cz = 3; cz < gridDepth - 3; cz += 7) {
-    for (let cx = 3; cx < gridWidth - 3; cx += 7) {
+  for (let cz = 3; cz < gridDepth - 3; cz += treeStep) {
+    for (let cx = 3; cx < gridWidth - 3; cx += treeStep) {
       const ox = Math.floor(hash2(cx, cz, seed + 101) * 5) - 2;
       const oz = Math.floor(hash2(cx, cz, seed + 102) * 5) - 2;
       const tx = cx + ox;
@@ -646,8 +658,8 @@ export function generateTerrain(
         (tx + 0.5) * cellSize,
         heights[idx],
         (tz + 0.5) * cellSize,
-        14.0 + rH * 7.5,
-        5.5 + rC * 3.2,
+        (14.0 + rH * 7.5) * treeScale,
+        (5.5 + rC * 3.2) * treeScale,
         Math.floor(hash2(tx, tz, seed + 106) * 3),
       );
     }
@@ -655,25 +667,27 @@ export function generateTerrain(
   const treeData = new Float32Array(treeTmp);
   const treeCount = treeTmp.length / TREE_STRIDE;
 
-  // Deterministic instanced boulders/rocks on mountain slopes & coastal bluffs (32 m grid).
+  // Deterministic instanced boulders/rocks on mountain slopes & coastal bluffs.
+  const rockStep = cellSize >= 4 ? 22 : 16;
+  const rockScale = cellSize >= 4 ? 2.1 : 1.0;
   const rockTmp: number[] = [];
-  for (let cz = 8; cz < gridDepth - 8; cz += 16) {
-    for (let cx = 8; cx < gridWidth - 8; cx += 16) {
+  for (let cz = 8; cz < gridDepth - 8; cz += rockStep) {
+    for (let cx = 8; cx < gridWidth - 8; cx += rockStep) {
       if (hash2(cx, cz, seed + 201) > 0.36) continue;
       const idx = cz * gridWidth + cx;
       const b = biomes[idx];
       const h = heights[idx];
       if (b !== BIOME.MOUNTAIN && b !== BIOME.BEACH) continue;
-      if (b === BIOME.MOUNTAIN && (h < 10 || h > 58)) continue;
-      if (b === BIOME.BEACH && h < 6) continue;
-      const s = 3.2 + hash2(cx, cz, seed + 202) * 4.5;
+      if (b === BIOME.MOUNTAIN && (h < 12 || h > 110)) continue;
+      if (b === BIOME.BEACH && h < 8) continue;
+      const sc = (3.2 + hash2(cx, cz, seed + 202) * 4.5) * rockScale;
       rockTmp.push(
         (cx + 0.5) * cellSize,
         h,
         (cz + 0.5) * cellSize,
-        s * (0.9 + hash2(cx, cz, seed + 203) * 0.5),
-        s * (0.6 + hash2(cx, cz, seed + 204) * 0.6),
-        s * (0.9 + hash2(cx, cz, seed + 205) * 0.5),
+        sc * (0.9 + hash2(cx, cz, seed + 203) * 0.5),
+        sc * (0.6 + hash2(cx, cz, seed + 204) * 0.6),
+        sc * (0.9 + hash2(cx, cz, seed + 205) * 0.5),
         hash2(cx, cz, seed + 206) * Math.PI * 2,
       );
     }
@@ -708,7 +722,7 @@ export function pickTerrainRay(
   t: Terrain,
   origin: Vec3,
   dir: Vec3,
-  maxDist = 3600,
+  maxDist = 14000,
 ): Vec3 | null {
   let tMin = 0;
   let tMax = maxDist;
