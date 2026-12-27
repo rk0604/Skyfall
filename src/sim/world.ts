@@ -791,8 +791,35 @@ function activeInterceptorsFor(world: SimWorld, missileId: number): Interceptor[
   );
 }
 
+export interface ReactionProgress {
+  readonly ready: boolean;
+  readonly elapsed: number;
+  readonly required: number;
+  readonly remaining: number;
+  /** 0 = just acquired, 1 = reaction timer complete (ready to fire). */
+  readonly fraction: number;
+}
+
+/** Compute reaction-time lock progress for firing `variantId` at `missile` (8A). */
+export function getReactionProgress(
+  missile: Missile,
+  variantId: InterceptorVariantId,
+): ReactionProgress {
+  const required = getInterceptorDef(variantId).reactionTimeSec;
+  const elapsed = missile.tracked ? missile.continuousTrackSec : 0;
+  const remaining = Math.max(0, required - elapsed);
+  const fraction = required > 1e-6 ? Math.min(1, elapsed / required) : 1;
+  return {
+    ready: missile.tracked && elapsed + 1e-6 >= required,
+    elapsed,
+    required,
+    remaining,
+    fraction,
+  };
+}
+
 /**
- * Fire an interceptor at a tracked missile.
+ * Fire an interceptor at a tracked missile (subject to 8A reaction-time lock).
  */
 export function fireInterceptor(
   world: SimWorld,
@@ -812,6 +839,8 @@ export function fireInterceptor(
   let anyMatchingType = false;
   let anyHasAmmo = false;
   let blockedByAlt = false;
+  let blockedByReaction = false;
+  let minReactionRemaining = Infinity;
 
   for (const u of world.units) {
     if (u.type !== 'launcher' || !u.interceptorDef) continue;
@@ -826,7 +855,17 @@ export function fireInterceptor(
     const dxL = u.eyePos.x - targetPos.x;
     const dzL = u.eyePos.z - targetPos.z;
     const dSq = dxL * dxL + dzL * dzL;
-    if (dSq <= u.range * u.range && dSq < bestDistSq) {
+    if (dSq > u.range * u.range) continue;
+
+    // 8A: enforce continuous radar tracking reaction time before firing.
+    const rx = getReactionProgress(target, u.interceptorDef.id);
+    if (!rx.ready) {
+      blockedByReaction = true;
+      if (rx.remaining < minReactionRemaining) minReactionRemaining = rx.remaining;
+      continue;
+    }
+
+    if (dSq < bestDistSq) {
       bestDistSq = dSq;
       bestLauncher = u;
     }
@@ -836,6 +875,12 @@ export function fireInterceptor(
     const label = preferredVariant ? getInterceptorDef(preferredVariant).shortName : 'Interceptor';
     if (!anyMatchingType) return { ok: false, reason: `No ${label} launcher placed` };
     if (!anyHasAmmo) return { ok: false, reason: `No ${label} interceptors left` };
+    if (blockedByReaction) {
+      return {
+        ok: false,
+        reason: `${label} acquiring lock (${minReactionRemaining.toFixed(1)}s)`,
+      };
+    }
     if (blockedByAlt) {
       const maxAlt = preferredVariant ? getInterceptorDef(preferredVariant).maxAltitude : 0;
       return { ok: false, reason: `Target too high for ${label} (max ${maxAlt}m)` };
@@ -1150,6 +1195,7 @@ export function stepWorld(world: SimWorld, dt: number): void {
   for (const m of world.missiles) {
     if (m.status === 'impacted' || m.status === 'destroyed') {
       m.tracked = false;
+      m.continuousTrackSec = 0;
       continue;
     }
 
@@ -1165,8 +1211,12 @@ export function stepWorld(world: SimWorld, dt: number): void {
         m.history.length = 0;
         m.history.push(cloneVec3(s.pos));
         const det = evaluateRadarTracking(world, m.pos);
-        m.tracked = det.tracked;
-        if (det.tracked) m.lastScanTime = world.time;
+        const overSeaLow =
+          biomeAt(world.terrain, m.pos.x, m.pos.z) === BIOME.SEA &&
+          m.pos.y < CONFIG.terrain.seaClutterMaxAlt;
+        m.tracked = det.tracked && !overSeaLow;
+        m.continuousTrackSec = 0;
+        if (m.tracked) m.lastScanTime = world.time;
       }
       continue;
     }
@@ -1367,6 +1417,7 @@ export function stepWorld(world: SimWorld, dt: number): void {
       if (hitCity) {
         m.status = 'impacted';
         m.tracked = false;
+        m.continuousTrackSec = 0;
         if (m.def.damage > 0) {
           world.cityHits += m.def.damage;
           world.score += CONFIG.scoring.cityHit;
@@ -1415,6 +1466,8 @@ export function stepWorld(world: SimWorld, dt: number): void {
         m.reportedPos = cloneVec3(m.pos);
         m.lastScanTime = world.time;
       }
+      // 8A: accumulate uninterrupted continuous track time (used for launcher reaction time).
+      m.continuousTrackSec += dt;
       m.trackAccumSec += dt * det.decoyRevealMult;
       if (m.def.isDecoy && !m.revealedDecoy && m.trackAccumSec >= m.def.revealTrackTime) {
         m.revealedDecoy = true;
@@ -1422,6 +1475,9 @@ export function stepWorld(world: SimWorld, dt: number): void {
       if (m.def.maxDodges > 0 && !m.dodgesRevealed && m.trackAccumSec >= m.def.dodgeRevealTrackTime) {
         m.dodgesRevealed = true;
       }
+    } else {
+      // 8A: losing radar track resets the reaction timer back to 0 immediately!
+      m.continuousTrackSec = 0;
     }
   }
 
@@ -1515,6 +1571,7 @@ export function stepWorld(world: SimWorld, dt: number): void {
     if (hitMissile && hitPoint) {
       hitMissile.status = 'destroyed';
       hitMissile.tracked = false;
+      hitMissile.continuousTrackSec = 0;
       ic.status = 'detonated';
       ic.pos = cloneVec3(hitPoint);
       world.score += hitMissile.def.isDecoy

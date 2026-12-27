@@ -68,6 +68,8 @@ export interface InterceptorDef {
   readonly speed: number;
   readonly turnRateRad: number;
   readonly fuelSec: number;
+  /** Continuous radar tracking time (seconds) required before this launcher can fire (8A). */
+  readonly reactionTimeSec: number;
   readonly hitRadius: number;
   readonly maxFlightTime: number;
   readonly modelScale: number;

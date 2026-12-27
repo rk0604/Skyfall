@@ -52,6 +52,8 @@ export interface Missile {
   lastScanTime: number;
   /** Cumulative weighted radar track time (reveals decoys & evasive dodges). */
   trackAccumSec: number;
+  /** Uninterrupted continuous radar track time in seconds (resets to 0 when track is lost, 8A). */
+  continuousTrackSec: number;
   /** Cumulative radar LOS time over sea below clutter altitude (clears wave clutter). */
   seaClutterAccum: number;
   revealedDecoy: boolean;
@@ -505,6 +507,7 @@ export function createWave(
       prevReportedPos: cloneVec3(start.pos),
       lastScanTime: -999,
       trackAccumSec: 0,
+      continuousTrackSec: 0,
       seaClutterAccum: 0,
       revealedDecoy: false,
       dodgesRemaining: def.maxDodges,

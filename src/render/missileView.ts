@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { CONFIG } from '../config';
 import type { Missile } from '../sim/missiles';
-import type { SimWorld } from '../sim/world';
+import { getReactionProgress, type SimWorld } from '../sim/world';
 import { getSharedUnitMaterial, getThreatGeometry } from './modelRegistry';
 
 interface MissileSlot {
@@ -10,6 +10,10 @@ interface MissileSlot {
   readonly trailPositions: Float32Array;
   readonly reticle: THREE.LineLoop;
   readonly reticleMat: THREE.LineBasicMaterial;
+  readonly lockTrack: THREE.LineLoop;
+  readonly lockRing: THREE.Line;
+  readonly lockRingGeom: THREE.BufferGeometry;
+  readonly lockRingMat: THREE.LineBasicMaterial;
   readonly dodgePips: THREE.Mesh[];
   currentModelId: string;
 }
@@ -17,6 +21,8 @@ interface MissileSlot {
 const M = CONFIG.missiles;
 const POOL_SIZE = 16;
 const MAX_DODGE_PIPS = 2;
+const LOCK_RING_SEGS = 28;
+const LOCK_RING_RADIUS = 13.5;
 
 function createSharedReticleGeometry(): THREE.BufferGeometry {
   const s = 9.0;
@@ -26,6 +32,17 @@ function createSharedReticleGeometry(): THREE.BufferGeometry {
     new THREE.Vector3(0, -s, 0),
     new THREE.Vector3(-s, 0, 0),
   ];
+  return new THREE.BufferGeometry().setFromPoints(pts);
+}
+
+/** Build a circular ring starting at 12 o'clock (+Y) and sweeping clockwise. */
+function createLockRingGeometry(closedLoop: boolean): THREE.BufferGeometry {
+  const pts: THREE.Vector3[] = [];
+  const count = closedLoop ? LOCK_RING_SEGS : LOCK_RING_SEGS + 1;
+  for (let i = 0; i < count; i++) {
+    const a = (i / LOCK_RING_SEGS) * Math.PI * 2;
+    pts.push(new THREE.Vector3(Math.sin(a) * LOCK_RING_RADIUS, Math.cos(a) * LOCK_RING_RADIUS, 0));
+  }
   return new THREE.BufferGeometry().setFromPoints(pts);
 }
 
@@ -54,6 +71,8 @@ export class MissileView {
   readonly group = new THREE.Group();
   private readonly pool: MissileSlot[] = [];
   private readonly reticleGeom: THREE.BufferGeometry;
+  private readonly lockTrackGeom: THREE.BufferGeometry;
+  private readonly lockTrackMat: THREE.LineBasicMaterial;
   private readonly dodgePipGeom: THREE.BufferGeometry;
   private readonly dodgePipMat: THREE.MeshBasicMaterial;
   private readonly trailMat: THREE.LineBasicMaterial;
@@ -65,6 +84,13 @@ export class MissileView {
   constructor() {
     this.group.name = 'missiles';
     this.reticleGeom = createSharedReticleGeometry();
+    this.lockTrackGeom = createLockRingGeometry(true);
+    this.lockTrackMat = new THREE.LineBasicMaterial({
+      color: 0x94a3b8,
+      transparent: true,
+      opacity: 0.35,
+      depthTest: false,
+    });
     this.dodgePipGeom = new THREE.OctahedronGeometry(2.0, 0);
     this.dodgePipMat = new THREE.MeshBasicMaterial({
       color: 0xfacc15,
@@ -105,6 +131,22 @@ export class MissileView {
       reticle.renderOrder = 20;
       reticle.visible = false;
 
+      // 8A: Reaction-time countdown ring (faint full track + sweeping countdown arc)
+      const lockTrack = new THREE.LineLoop(this.lockTrackGeom, this.lockTrackMat);
+      lockTrack.renderOrder = 19;
+      lockTrack.visible = false;
+
+      const lockRingGeom = createLockRingGeometry(false);
+      const lockRingMat = new THREE.LineBasicMaterial({
+        color: 0xfbbf24,
+        transparent: true,
+        opacity: 0.95,
+        depthTest: false,
+      });
+      const lockRing = new THREE.Line(lockRingGeom, lockRingMat);
+      lockRing.renderOrder = 21;
+      lockRing.visible = false;
+
       const dodgePips: THREE.Mesh[] = [];
       for (let k = 0; k < MAX_DODGE_PIPS; k++) {
         const pip = new THREE.Mesh(this.dodgePipGeom, this.dodgePipMat);
@@ -114,13 +156,17 @@ export class MissileView {
         dodgePips.push(pip);
       }
 
-      this.group.add(mesh, trail, reticle);
+      this.group.add(mesh, trail, reticle, lockTrack, lockRing);
       this.pool.push({
         mesh,
         trail,
         trailPositions,
         reticle,
         reticleMat,
+        lockTrack,
+        lockRing,
+        lockRingGeom,
+        lockRingMat,
         dodgePips,
         currentModelId: 'threat-cruise',
       });
@@ -146,7 +192,7 @@ export class MissileView {
       slot.mesh.visible = true;
       slot.trail.visible = true;
       slot.reticle.visible = true;
-      this.updateSlot(slot, m, alpha, camera, zoomScale, m.id === hoveredMissileId);
+      this.updateSlot(slot, m, world, alpha, camera, zoomScale, m.id === hoveredMissileId);
     }
 
     for (let i = used; i < this.pool.length; i++) {
@@ -155,6 +201,8 @@ export class MissileView {
         slot.mesh.visible = false;
         slot.trail.visible = false;
         slot.reticle.visible = false;
+        slot.lockTrack.visible = false;
+        slot.lockRing.visible = false;
         for (const pip of slot.dodgePips) pip.visible = false;
       }
     }
@@ -198,6 +246,7 @@ export class MissileView {
   private updateSlot(
     slot: MissileSlot,
     m: Missile,
+    world: SimWorld,
     alpha: number,
     camera: THREE.Camera,
     zoomScale: number,
@@ -217,14 +266,47 @@ export class MissileView {
     this.lookTarget.set(x + m.dir.x, y + m.dir.y, z + m.dir.z);
     slot.mesh.lookAt(this.lookTarget);
 
+    // 8A: Reaction-time countdown ring for the currently selected launcher variant.
+    const rx = getReactionProgress(m, world.selectedInterceptor);
+    const locking = !rx.ready && !m.revealedDecoy;
+
     slot.reticle.position.set(x, y, z);
     slot.reticle.quaternion.copy(camera.quaternion);
     slot.reticle.scale.setScalar(
       zoomScale * (hovered ? 1.45 : m.revealedDecoy ? 0.85 : 1.0),
     );
-    const baseHex = m.revealedDecoy ? 0x9ca3af : m.def.maxDodges > 0 ? 0xf97316 : 0xff4d4f;
-    slot.reticleMat.color.setHex(hovered ? 0xffe066 : baseHex);
-    slot.reticleMat.opacity = hovered ? 1.0 : m.revealedDecoy ? 0.55 : 0.88;
+    const baseHex = m.revealedDecoy
+      ? 0x9ca3af
+      : locking
+        ? 0xfbbf24
+        : m.def.maxDodges > 0
+          ? 0xf97316
+          : 0xff4d4f;
+    slot.reticleMat.color.setHex(hovered ? (locking ? 0xfde047 : 0xffe066) : baseHex);
+    slot.reticleMat.opacity = hovered ? 1.0 : m.revealedDecoy ? 0.55 : locking ? 0.72 : 0.92;
+
+    if (locking) {
+      const remFrac = Math.max(0, Math.min(1, 1 - rx.fraction));
+      const drawCount = Math.max(2, Math.ceil(remFrac * LOCK_RING_SEGS) + 1);
+      const ringScale = zoomScale * (hovered ? 1.2 : 1.0);
+      slot.lockTrack.visible = true;
+      slot.lockTrack.position.set(x, y, z);
+      slot.lockTrack.quaternion.copy(camera.quaternion);
+      slot.lockTrack.scale.setScalar(ringScale);
+
+      slot.lockRing.visible = true;
+      slot.lockRing.position.set(x, y, z);
+      slot.lockRing.quaternion.copy(camera.quaternion);
+      slot.lockRing.scale.setScalar(ringScale);
+      slot.lockRingGeom.setDrawRange(0, drawCount);
+      // Purple-tinted amber for 2 s S-400 High-Alt lock, bright amber for 1 s Short/Long lock.
+      slot.lockRingMat.color.setHex(
+        world.selectedInterceptor === 'high' ? 0xe879f9 : 0xfbbf24,
+      );
+    } else {
+      slot.lockTrack.visible = false;
+      slot.lockRing.visible = false;
+    }
 
     // Show remaining dodge pips above reticle once tracked long enough.
     const showDodges = m.dodgesRevealed ? Math.min(MAX_DODGE_PIPS, m.dodgesRemaining) : 0;
@@ -264,12 +346,16 @@ export class MissileView {
 
   dispose(): void {
     this.reticleGeom.dispose();
+    this.lockTrackGeom.dispose();
+    this.lockTrackMat.dispose();
     this.dodgePipGeom.dispose();
     this.dodgePipMat.dispose();
     this.trailMat.dispose();
     for (const slot of this.pool) {
       slot.trail.geometry.dispose();
       slot.reticleMat.dispose();
+      slot.lockRingGeom.dispose();
+      slot.lockRingMat.dispose();
     }
   }
 }

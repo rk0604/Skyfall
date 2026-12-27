@@ -104,6 +104,7 @@ describe('6B data-driven variants', () => {
           m.status === 'flying' &&
           m.tracked &&
           m.threatId === 'ballistic' &&
+          m.continuousTrackSec >= getInterceptorDef('high').reactionTimeSec &&
           m.reportedPos.y > getInterceptorDef('short').maxAltitude + 5,
       );
       if (b) {

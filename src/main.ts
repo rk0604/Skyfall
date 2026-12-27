@@ -42,6 +42,7 @@ import {
   createWorld,
   fireInterceptor,
   getLauncherTruck,
+  getReactionProgress,
   placeRoadSegment,
   placeUnit,
   removeUnitById,
@@ -1057,6 +1058,7 @@ async function bootstrap(): Promise<void> {
         <div class="inspector-row"><span>Speed</span><span>${ic.speed} m/s</span></div>
         <div class="inspector-row"><span>Turn Rate</span><span>${ic.turnRateRad} rad/s</span></div>
         <div class="inspector-row"><span>Fuel Endurance</span><span>${ic.fuelSec}s</span></div>
+        <div class="inspector-row"><span>Reaction Lock</span><span>${ic.reactionTimeSec.toFixed(1)}s</span></div>
       `;
     }
     unitPopupEl.classList.add('visible');
@@ -1079,7 +1081,12 @@ async function bootstrap(): Promise<void> {
           ? `Track #${hoveredMissile.id} · Analyzing...`
           : `Track #${hoveredMissile.id} · ${hoveredMissile.def.name}`;
       const titleCls = hoveredMissile.revealedDecoy ? 'decoy-title' : 'missile-title';
-      const icName = getInterceptorDef(world.selectedInterceptor).shortName;
+      const icDef = getInterceptorDef(world.selectedInterceptor);
+      const icName = icDef.shortName;
+      const rx = getReactionProgress(hoveredMissile, world.selectedInterceptor);
+      const lockText = rx.ready
+        ? `LOCKED (${rx.required.toFixed(0)}s)`
+        : `Acquiring ${rx.remaining.toFixed(1)}s / ${rx.required.toFixed(0)}s`;
       const dodgeRow =
         hoveredMissile.def.maxDodges > 0
           ? `<div class="inspector-row"><span>Dodges Left</span><span>${
@@ -1090,11 +1097,13 @@ async function bootstrap(): Promise<void> {
           : '';
       const foot = hoveredMissile.revealedDecoy
         ? 'Confirmed decoy · Save your interceptors'
-        : hoveredMissile.dodgesRevealed && hoveredMissile.dodgesRemaining > 0
-          ? 'Evasive! Fire two staggered interceptors'
-          : `Click to fire [${icName}] interceptor`;
+        : !rx.ready
+          ? `Waiting for [${icName}] lock (${rx.remaining.toFixed(1)}s)...`
+          : hoveredMissile.dodgesRevealed && hoveredMissile.dodgesRemaining > 0
+            ? 'Evasive! Fire two staggered interceptors'
+            : `Click to fire [${icName}] interceptor`;
 
-      const key = `m:${hoveredMissile.id}:${hoveredMissile.revealedDecoy}:${hoveredMissile.dodgesRevealed}:${hoveredMissile.dodgesRemaining}:${hoveredMissile.speed.toFixed(1)}:${hoveredMissile.reportedPos.y.toFixed(0)}:${distCity.toFixed(0)}:${icName}`;
+      const key = `m:${hoveredMissile.id}:${hoveredMissile.revealedDecoy}:${hoveredMissile.dodgesRevealed}:${hoveredMissile.dodgesRemaining}:${hoveredMissile.speed.toFixed(1)}:${hoveredMissile.reportedPos.y.toFixed(0)}:${distCity.toFixed(0)}:${icName}:${rx.ready}:${rx.remaining.toFixed(1)}`;
       if (key === prevInspectorKey) return;
       prevInspectorKey = key;
       inspectorEl.classList.remove('interactive');
@@ -1103,6 +1112,7 @@ async function bootstrap(): Promise<void> {
         <div class="inspector-row"><span>Speed</span><span>${hoveredMissile.speed.toFixed(1)} m/s</span></div>
         <div class="inspector-row"><span>Altitude</span><span>${hoveredMissile.reportedPos.y.toFixed(1)} m</span></div>
         <div class="inspector-row"><span>To City</span><span>${distCity.toFixed(0)} m</span></div>
+        <div class="inspector-row"><span>[${icName}] Lock</span><span style="color:${rx.ready ? '#4ade80' : '#fbbf24'}">${lockText}</span></div>
         ${dodgeRow}
         <div class="inspector-foot">${foot}</div>
       `;
@@ -1204,6 +1214,7 @@ async function bootstrap(): Promise<void> {
         <div class="inspector-row"><span>Range</span><span>${unit.range} m</span></div>
         <div class="inspector-row"><span>Max Altitude</span><span>${def.maxAltitude} m</span></div>
         <div class="inspector-row"><span>Speed / Fuel</span><span>${def.speed} m/s · ${def.fuelSec}s</span></div>
+        <div class="inspector-row"><span>Reaction Lock</span><span>${def.reactionTimeSec.toFixed(1)}s</span></div>
         ${canRemove ? `<button class="remove-unit-btn" id="btn-remove-unit" type="button">Remove (Refund $${unit.cost})</button>` : ''}
       `;
     }
