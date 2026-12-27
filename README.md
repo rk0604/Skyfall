@@ -27,6 +27,9 @@ Designed to work with a trackpad or a mouse.
 | W A S D / arrow keys | Pan |
 | Q / E | Rotate |
 | R / F | Tilt |
+| Space | Pause / resume |
+| Hold Shift | Slow motion |
+| Enter | Replay wave (Milestone 2 preview) |
 
 ## Project layout
 

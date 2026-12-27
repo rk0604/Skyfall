@@ -113,6 +113,38 @@ export const CONFIG = {
     shadowMapSize: 2048,
     sunDirection: { x: -0.5, y: 1.0, z: 0.35 },
   },
+
+  sim: {
+    /** Fixed simulation timestep in seconds. */
+    fixedDt: 1 / 60,
+    /** Clamp real frame dt to avoid spiral of death after tab switch. */
+    maxFrameDt: 0.1,
+    /** Time multiplier while holding Shift. */
+    slowMoScale: 0.25,
+  },
+
+  missiles: {
+    count: 6,
+    /** Cruise speed in voxels per second. */
+    speed: 22,
+    /** Cruise altitude (world y) — low enough for ridge & valley hills to hide them. */
+    flightAltitude: 13,
+    /** Hit sphere radius for swept collision checks. */
+    hitRadius: 2.2,
+    /** Seed for deterministic spawn order & timing. */
+    spawnSeed: 2026,
+    firstSpawnDelay: 1.0,
+    spawnIntervalMin: 2.2,
+    spawnIntervalMax: 3.6,
+    /** Distance from city at which a missile begins diving into the city. */
+    diveStartDistance: 24,
+    /** Target altitude inside the city buildings. */
+    targetY: 8,
+    /** Visual scale of the voxel missile model. */
+    modelScale: 1.6,
+    /** Number of sampled points in each missile's exhaust trail. */
+    trailPoints: 28,
+  },
 } as const;
 
 export type GameConfig = typeof CONFIG;

@@ -97,3 +97,45 @@ export function buildCityModel(): THREE.Group {
   group.name = 'city';
   return group;
 }
+
+/**
+ * Original voxel cruise missile, oriented with nose pointing along +Z.
+ * Built from merged boxes with vertex colours.
+ */
+export function buildMissileModel(): THREE.Group {
+  const group = new THREE.Group();
+  const b = new VoxelBuilder();
+  const body = 0x3b424c;
+  const nose = 0xe63946;
+  const stripe = 0xf4f1de;
+  const wing = 0x5c6673;
+  const tip = 0xd62828;
+  const glow = 0xff9f1c;
+
+  // Main fuselage along Z (length ~3.2)
+  b.box(0, 0, -0.2, 0.55, 0.55, 2.2, body);
+  // White band near nose for contrast against dark hills
+  b.box(0, 0, 1.0, 0.52, 0.52, 0.35, stripe);
+  // Stepped voxel warhead nose (+Z)
+  b.box(0, 0, 1.35, 0.44, 0.44, 0.4, nose);
+  b.box(0, 0, 1.7, 0.26, 0.26, 0.35, nose);
+
+  // Swept mid-body wings
+  b.box(-0.7, 0, 0.0, 0.9, 0.14, 0.7, wing);
+  b.box(0.7, 0, 0.0, 0.9, 0.14, 0.7, wing);
+  b.box(-1.2, 0, -0.25, 0.35, 0.14, 0.45, tip);
+  b.box(1.2, 0, -0.25, 0.35, 0.14, 0.45, tip);
+
+  // Tail stabilisers + dorsal fin
+  b.box(0, 0.45, -1.05, 0.14, 0.55, 0.55, tip);
+  b.box(-0.45, 0, -1.1, 0.5, 0.12, 0.4, wing);
+  b.box(0.45, 0, -1.1, 0.5, 0.12, 0.4, wing);
+
+  // Exhaust nozzle & bright core (-Z)
+  b.box(0, 0, -1.45, 0.36, 0.36, 0.3, glow);
+
+  const mesh = b.mesh();
+  group.add(mesh);
+  group.name = 'missile';
+  return group;
+}
