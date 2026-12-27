@@ -114,6 +114,19 @@ export const CONFIG = {
     fogFar: 650,
     shadowMapSize: 2048,
     sunDirection: { x: -0.5, y: 1.0, z: 0.35 },
+    maxPixelRatio: 1,
+    presets: {
+      high: {
+        resolutionScale: 1.0,
+        antialias: true,
+        shadows: true,
+      },
+      low: {
+        resolutionScale: 0.75,
+        antialias: false,
+        shadows: false,
+      },
+    },
   },
 
   sim: {

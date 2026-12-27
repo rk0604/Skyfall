@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { CONFIG } from '../src/config';
-import { generateTerrain, heightAt, heightAtCell } from '../src/sim/terrain';
+import { generateTerrain, heightAt, heightAtCell, pickTerrainRay } from '../src/sim/terrain';
 
 const T = CONFIG.terrain;
 
@@ -34,5 +34,15 @@ describe('terrain', () => {
     const t = generateTerrain();
     expect(heightAtCell(t, -1, 5)).toBe(0);
     expect(heightAtCell(t, 5, t.depth)).toBe(0);
+  });
+
+  it('picks terrain cells accurately via heightmap raymarch', () => {
+    const t = generateTerrain();
+    // Cast a ray straight down onto the city plateau.
+    const hit = pickTerrainRay(t, { x: CONFIG.city.x, y: 120, z: CONFIG.city.z }, { x: 0, y: -1, z: 0 });
+    expect(hit).not.toBeNull();
+    expect(hit!.y).toBe(CONFIG.terrain.cityGroundHeight);
+    expect(Math.abs(hit!.x - CONFIG.city.x)).toBeLessThanOrEqual(1);
+    expect(Math.abs(hit!.z - CONFIG.city.z)).toBeLessThanOrEqual(1);
   });
 });

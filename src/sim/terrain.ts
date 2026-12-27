@@ -1,5 +1,6 @@
 import { CONFIG } from '../config';
 import { fbm, valueNoise } from './rng';
+import type { Vec3 } from './vec3';
 
 type TerrainConfig = typeof CONFIG.terrain;
 type CityConfig = typeof CONFIG.city;
@@ -90,6 +91,74 @@ export function generateTerrain(
     }
   }
   return { width: cfg.width, depth: cfg.depth, heights };
+}
+
+/**
+ * Raymarch a 3D ray directly against the terrain heightmap (no Three.js mesh
+ * raycasting). Returns the hit voxel column centre and surface height, or null.
+ */
+export function pickTerrainRay(
+  t: Terrain,
+  origin: Vec3,
+  dir: Vec3,
+  maxDist = 700,
+): Vec3 | null {
+  // Find t-interval where the ray is horizontally inside [0, width) x [0, depth).
+  let tMin = 0;
+  let tMax = maxDist;
+
+  if (Math.abs(dir.x) < 1e-8) {
+    if (origin.x < 0 || origin.x >= t.width) return null;
+  } else {
+    const tx1 = (0 - origin.x) / dir.x;
+    const tx2 = (t.width - origin.x) / dir.x;
+    tMin = Math.max(tMin, Math.min(tx1, tx2));
+    tMax = Math.min(tMax, Math.max(tx1, tx2));
+  }
+
+  if (Math.abs(dir.z) < 1e-8) {
+    if (origin.z < 0 || origin.z >= t.depth) return null;
+  } else {
+    const tz1 = (0 - origin.z) / dir.z;
+    const tz2 = (t.depth - origin.z) / dir.z;
+    tMin = Math.max(tMin, Math.min(tz1, tz2));
+    tMax = Math.min(tMax, Math.max(tz1, tz2));
+  }
+
+  if (tMax < tMin || tMax <= 0) return null;
+
+  const step = 0.5;
+  let prevT = tMin;
+  for (let dist = tMin; dist <= tMax; dist += step) {
+    const x = origin.x + dir.x * dist;
+    const y = origin.y + dir.y * dist;
+    const z = origin.z + dir.z * dist;
+    if (x < 0 || x >= t.width || z < 0 || z >= t.depth) {
+      prevT = dist;
+      continue;
+    }
+    const groundY = heightAt(t, x, z);
+    if (y <= groundY) {
+      // Binary-search refine the crossing between prevT and dist.
+      let lo = prevT;
+      let hi = dist;
+      for (let i = 0; i < 6; i++) {
+        const mid = (lo + hi) * 0.5;
+        const mx = origin.x + dir.x * mid;
+        const my = origin.y + dir.y * mid;
+        const mz = origin.z + dir.z * mid;
+        if (my <= heightAt(t, mx, mz)) hi = mid;
+        else lo = mid;
+      }
+      const hx = origin.x + dir.x * hi;
+      const hz = origin.z + dir.z * hi;
+      const cx = Math.min(t.width - 1, Math.max(0, Math.floor(hx)));
+      const cz = Math.min(t.depth - 1, Math.max(0, Math.floor(hz)));
+      return { x: cx + 0.5, y: heightAtCell(t, cx, cz), z: cz + 0.5 };
+    }
+    prevT = dist;
+  }
+  return null;
 }
 
 /** Debug helper: ASCII map of heights (one char per column). */

@@ -1,0 +1,53 @@
+import { hasLineOfSight } from './los';
+import type { Terrain } from './terrain';
+import type { Vec3 } from './vec3';
+
+export interface CoverageRadarInput {
+  readonly eyePos: Vec3;
+  readonly range: number;
+}
+
+/**
+ * Compute a `width x depth` coverage byte mask (0 = blind, 255 = covered) at
+ * `flightAltitude` using the exact same `hasLineOfSight()` function used for
+ * missile detection.
+ */
+export function computeCoverageMask(
+  terrain: Terrain,
+  radars: readonly CoverageRadarInput[],
+  flightAltitude: number,
+): Uint8Array {
+  const mask = new Uint8Array(terrain.width * terrain.depth);
+  if (radars.length === 0) return mask;
+
+  const target: Vec3 = { x: 0, y: flightAltitude, z: 0 };
+
+  for (const radar of radars) {
+    const r = radar.range;
+    const minX = Math.max(0, Math.floor(radar.eyePos.x - r));
+    const maxX = Math.min(terrain.width - 1, Math.ceil(radar.eyePos.x + r));
+    const minZ = Math.max(0, Math.floor(radar.eyePos.z - r));
+    const maxZ = Math.min(terrain.depth - 1, Math.ceil(radar.eyePos.z + r));
+    const rSq = r * r;
+
+    for (let cz = minZ; cz <= maxZ; cz++) {
+      const rowOffset = cz * terrain.width;
+      const tz = cz + 0.5;
+      const dz = tz - radar.eyePos.z;
+      const dzSq = dz * dz;
+      for (let cx = minX; cx <= maxX; cx++) {
+        if (mask[rowOffset + cx] === 255) continue;
+        const tx = cx + 0.5;
+        const dx = tx - radar.eyePos.x;
+        if (dx * dx + dzSq > rSq) continue;
+        target.x = tx;
+        target.z = tz;
+        if (hasLineOfSight(terrain, radar.eyePos, target, r)) {
+          mask[rowOffset + cx] = 255;
+        }
+      }
+    }
+  }
+
+  return mask;
+}

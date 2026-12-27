@@ -56,9 +56,8 @@ body {
 .hud-card {
   padding: 6px 11px;
   border-radius: 8px;
-  background: rgba(16, 21, 31, 0.82);
+  background: rgba(16, 21, 31, 0.9);
   border: 1px solid rgba(255, 255, 255, 0.14);
-  backdrop-filter: blur(6px);
   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.25);
 }
 
@@ -162,8 +161,7 @@ body {
   font-size: 13px;
   font-weight: 600;
   color: #e8eef7;
-  background: rgba(16, 21, 31, 0.82);
-  backdrop-filter: blur(6px);
+  background: rgba(16, 21, 31, 0.9);
   cursor: pointer;
   transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
 }
@@ -190,9 +188,8 @@ body {
   gap: 8px;
   padding: 8px 12px;
   border-radius: 10px;
-  background: rgba(16, 21, 31, 0.88);
+  background: rgba(16, 21, 31, 0.92);
   border: 1px solid rgba(255, 255, 255, 0.16);
-  backdrop-filter: blur(6px);
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
 }
 
@@ -283,9 +280,8 @@ body {
   min-width: 210px;
   padding: 10px 12px;
   border-radius: 10px;
-  background: rgba(16, 21, 31, 0.88);
+  background: rgba(16, 21, 31, 0.92);
   border: 1px solid rgba(255, 255, 255, 0.16);
-  backdrop-filter: blur(6px);
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
   font-size: 12.5px;
   display: none;
@@ -343,8 +339,7 @@ body {
   display: none;
   align-items: center;
   justify-content: center;
-  background: rgba(10, 14, 22, 0.52);
-  backdrop-filter: blur(4px);
+  background: rgba(10, 14, 22, 0.62);
   z-index: 30;
 }
 
@@ -430,4 +425,42 @@ body {
   display: flex;
   justify-content: center;
   gap: 10px;
+}
+
+/* Toggleable performance overlay (P key) */
+.perf-overlay {
+  position: fixed;
+  left: 12px;
+  top: 72px;
+  min-width: 190px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(10, 14, 22, 0.86);
+  border: 1px solid rgba(56, 189, 248, 0.3);
+  font-family: ui-monospace, 'Cascadia Code', Consolas, monospace;
+  font-size: 11.5px;
+  color: #e2e8f0;
+  pointer-events: none;
+  z-index: 40;
+}
+
+.perf-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 1.5px 0;
+}
+
+.perf-row span:first-child {
+  opacity: 0.68;
+}
+
+.perf-bench {
+  margin-top: 6px;
+  padding-top: 5px;
+  border-top: 1px solid rgba(255, 255, 255, 0.14);
+  color: #4ade80;
+  font-size: 10.5px;
+  max-width: 240px;
+  line-height: 1.35;
 }

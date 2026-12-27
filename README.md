@@ -38,6 +38,9 @@ Designed for both trackpads and mice.
 | Click (without dragging) | Place unit (setup) · Fire at tracked missile (wave) · Inspect unit & range dome |
 | `Z` | Undo last placement (setup) |
 | `T` | Toggle Auto-Fire mode (ON / OFF) |
+| `G` | Toggle Graphics preset (High / Low) |
+| `P` | Toggle Performance overlay (FPS, frame/sim ms, draws, tris, memory) |
+| `B` | Run repeatable full-wave benchmark + 10-reset memory check (or open `?bench=1`) |
 | `Space` | Pause / resume (during wave) |
 | Hold `Shift` | Slow motion |
 | `Enter` | Start wave / replay wave |

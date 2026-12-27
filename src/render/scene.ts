@@ -1,17 +1,18 @@
 import * as THREE from 'three';
 import { CONFIG } from '../config';
 import type { Terrain } from '../sim/terrain';
-import { buildTerrainMesh } from './terrainMesh';
+import { buildTerrainChunks, type TerrainChunkGroup } from './terrainMesh';
 import { buildCityModel } from './voxelModels';
 
 const R = CONFIG.render;
 
 export interface BuiltScene {
   scene: THREE.Scene;
-  terrainMesh: THREE.InstancedMesh;
+  terrainChunks: TerrainChunkGroup;
+  sun: THREE.DirectionalLight;
 }
 
-/** Static scene: lights, sky, terrain and city. */
+/** Static scene: lights, sky, terrain chunks and city. */
 export function buildScene(terrain: Terrain): BuiltScene {
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(R.skyColor);
@@ -39,8 +40,8 @@ export function buildScene(terrain: Terrain): BuiltScene {
   sun.shadow.normalBias = 0.02;
   scene.add(sun, sun.target);
 
-  const terrainMesh = buildTerrainMesh(terrain);
-  scene.add(terrainMesh);
+  const terrainChunks = buildTerrainChunks(terrain);
+  scene.add(terrainChunks.group);
 
   // Large ground plane beyond the map edges so the level never shows hard horizon corners.
   const ground = new THREE.Mesh(
@@ -57,5 +58,5 @@ export function buildScene(terrain: Terrain): BuiltScene {
   city.scale.setScalar(CONFIG.city.modelScale);
   scene.add(city);
 
-  return { scene, terrainMesh };
+  return { scene, terrainChunks, sun };
 }

@@ -79,6 +79,16 @@ export class CameraRig {
     this.shakeMag = Math.min(4.0, Math.max(this.shakeMag, intensity));
   }
 
+  /** Set camera pose directly (used by deterministic benchmark camera path). */
+  setPose(yawRad: number, pitchRad: number, distance: number, tx: number, tz: number): void {
+    this.yaw = this.goalYaw = yawRad;
+    this.pitch = this.goalPitch = clamp(pitchRad, C.minPitchDeg * DEG, C.maxPitchDeg * DEG);
+    this.distance = this.goalDistance = clamp(distance, C.minDistance, C.maxDistance);
+    this.target.set(tx, C.target.y, tz);
+    this.goalTarget.copy(this.target);
+    this.apply();
+  }
+
   /** Real-time update (independent of simulation time, so it works while paused). */
   update(dtReal: number): void {
     this.handleKeys(dtReal);

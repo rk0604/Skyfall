@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { CONFIG } from '../src/config';
+import { computeCoverageMask } from '../src/sim/coverage';
 import { hasLineOfSight } from '../src/sim/los';
 import { generateTerrain, heightAt, type Terrain } from '../src/sim/terrain';
 import { vec3 } from '../src/sim/vec3';
@@ -55,5 +56,22 @@ describe('line of sight', () => {
 
     // Missile in clear open air near the city at x=96, z=155, y=13 -> clear.
     expect(hasLineOfSight(t, radarEye, vec3(96, 13, 155), CONFIG.radar.range)).toBe(true);
+  });
+
+  it('coverage mask matches hasLineOfSight at missile flight altitude', () => {
+    const t = flatTerrain(40, 40, 2);
+    // Tall ridge wall at z=20 blocking north half
+    for (let x = 0; x < 40; x++) t.heights[20 * 40 + x] = 20;
+    const radar = { eyePos: vec3(20.5, 6, 30.5), range: 25 };
+    const alt = 10;
+    const mask = computeCoverageMask(t, [radar], alt);
+
+    // Cell on south side (clear): covered
+    expect(mask[25 * 40 + 20]).toBe(255);
+    expect(hasLineOfSight(t, radar.eyePos, vec3(20.5, alt, 25.5), radar.range)).toBe(true);
+
+    // Cell behind wall (north side, z=15): blocked
+    expect(mask[15 * 40 + 20]).toBe(0);
+    expect(hasLineOfSight(t, radar.eyePos, vec3(20.5, alt, 15.5), radar.range)).toBe(false);
   });
 });
