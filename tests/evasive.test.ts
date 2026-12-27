@@ -71,6 +71,7 @@ describe('6C evasive missiles, fuel, and interceptor terrain collision', () => {
       variantId: 'short',
       def: { id: 'short', ...icDef },
       launcherId: 2,
+      launchPos: vec3(120, 20, 145),
       targetMissileId: 1,
       status: 'flying',
       pos: vec3(120, 20, 134),
@@ -81,6 +82,9 @@ describe('6C evasive missiles, fuel, and interceptor terrain collision', () => {
       fuelRemaining: icDef.fuelSec,
       lastKnownPos: vec3(120, 20, 80),
       trackingTarget: false,
+      missedTarget: false,
+      missFlyPastTimer: 0,
+      rolledMissileIds: [],
       history: [vec3(120, 20, 134)],
     });
 
@@ -107,6 +111,7 @@ describe('6C evasive missiles, fuel, and interceptor terrain collision', () => {
       variantId: 'short',
       def: icDef,
       launcherId: 2,
+      launchPos: vec3(500 * s, 20, 756 * s),
       targetMissileId: 9999,
       status: 'flying',
       pos: vec3(500 * s, 240, 700 * s),
@@ -117,6 +122,9 @@ describe('6C evasive missiles, fuel, and interceptor terrain collision', () => {
       fuelRemaining: 0.25,
       lastKnownPos: vec3(500 * s, 900, 700 * s),
       trackingTarget: false,
+      missedTarget: false,
+      missFlyPastTimer: 0,
+      rolledMissileIds: [],
       history: [vec3(500 * s, 240, 700 * s)],
     });
 

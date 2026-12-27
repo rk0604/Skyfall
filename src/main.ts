@@ -40,6 +40,7 @@ import {
   canPlaceUnit,
   cityHealth,
   createWorld,
+  estimateHitChanceForMissile,
   fireInterceptor,
   getLauncherTruck,
   getReactionProgress,
@@ -616,6 +617,13 @@ async function bootstrap(): Promise<void> {
   inspectorEl.className = 'inspector';
   document.body.appendChild(inspectorEl);
 
+  // 8B: Floating pre-fire hit-odds badge anchored right beside the hovered tracked target.
+  const oddsBadgeEl = document.createElement('div');
+  oddsBadgeEl.className = 'odds-badge';
+  document.body.appendChild(oddsBadgeEl);
+  const oddsProj = new THREE.Vector3();
+  let seenMissCount = 0;
+
   const outcomeEl = document.createElement('div');
   outcomeEl.className = 'outcome-overlay';
   outcomeEl.innerHTML = `
@@ -1059,6 +1067,7 @@ async function bootstrap(): Promise<void> {
         <div class="inspector-row"><span>Turn Rate</span><span>${ic.turnRateRad} rad/s</span></div>
         <div class="inspector-row"><span>Fuel Endurance</span><span>${ic.fuelSec}s</span></div>
         <div class="inspector-row"><span>Reaction Lock</span><span>${ic.reactionTimeSec.toFixed(1)}s</span></div>
+        <div class="inspector-row"><span>Hit Odds</span><span>${Math.round(CONFIG.hitProbability.minChance * 100)}–${Math.round(Math.min(CONFIG.hitProbability.maxChance, ic.baseHitChance) * 100)}%</span></div>
       `;
     }
     unitPopupEl.classList.add('visible');
@@ -1084,6 +1093,14 @@ async function bootstrap(): Promise<void> {
       const icDef = getInterceptorDef(world.selectedInterceptor);
       const icName = icDef.shortName;
       const rx = getReactionProgress(hoveredMissile, world.selectedInterceptor);
+      const odds = estimateHitChanceForMissile(world, hoveredMissile, world.selectedInterceptor);
+      const oddsPct = Math.round(odds.chance * 100);
+      const oddsCol = oddsPct >= 70 ? '#4ade80' : oddsPct >= 50 ? '#fbbf24' : '#f87171';
+      const oddsLabel = odds.blockedByAlt
+        ? `Too high (max ${icDef.maxAltitude}m)`
+        : !odds.inRange
+          ? `${oddsPct}% (out of range)`
+          : `${oddsPct}%`;
       const lockText = rx.ready
         ? `LOCKED (${rx.required.toFixed(0)}s)`
         : `Acquiring ${rx.remaining.toFixed(1)}s / ${rx.required.toFixed(0)}s`;
@@ -1098,12 +1115,12 @@ async function bootstrap(): Promise<void> {
       const foot = hoveredMissile.revealedDecoy
         ? 'Confirmed decoy · Save your interceptors'
         : !rx.ready
-          ? `Waiting for [${icName}] lock (${rx.remaining.toFixed(1)}s)...`
+          ? `Waiting for [${icName}] lock (${rx.remaining.toFixed(1)}s) · Est. ${oddsPct}% hit`
           : hoveredMissile.dodgesRevealed && hoveredMissile.dodgesRemaining > 0
-            ? 'Evasive! Fire two staggered interceptors'
-            : `Click to fire [${icName}] interceptor`;
+            ? `Evasive! Est. ${oddsPct}% hit · Fire two staggered shots`
+            : `Click to fire [${icName}] · Est. ${oddsPct}% hit`;
 
-      const key = `m:${hoveredMissile.id}:${hoveredMissile.revealedDecoy}:${hoveredMissile.dodgesRevealed}:${hoveredMissile.dodgesRemaining}:${hoveredMissile.speed.toFixed(1)}:${hoveredMissile.reportedPos.y.toFixed(0)}:${distCity.toFixed(0)}:${icName}:${rx.ready}:${rx.remaining.toFixed(1)}`;
+      const key = `m:${hoveredMissile.id}:${hoveredMissile.revealedDecoy}:${hoveredMissile.dodgesRevealed}:${hoveredMissile.dodgesRemaining}:${hoveredMissile.speed.toFixed(1)}:${hoveredMissile.reportedPos.y.toFixed(0)}:${distCity.toFixed(0)}:${icName}:${rx.ready}:${rx.remaining.toFixed(1)}:${oddsLabel}`;
       if (key === prevInspectorKey) return;
       prevInspectorKey = key;
       inspectorEl.classList.remove('interactive');
@@ -1113,6 +1130,7 @@ async function bootstrap(): Promise<void> {
         <div class="inspector-row"><span>Altitude</span><span>${hoveredMissile.reportedPos.y.toFixed(1)} m</span></div>
         <div class="inspector-row"><span>To City</span><span>${distCity.toFixed(0)} m</span></div>
         <div class="inspector-row"><span>[${icName}] Lock</span><span style="color:${rx.ready ? '#4ade80' : '#fbbf24'}">${lockText}</span></div>
+        <div class="inspector-row"><span>Est. Hit Odds</span><span style="color:${oddsCol};font-weight:700">${oddsLabel}</span></div>
         ${dodgeRow}
         <div class="inspector-foot">${foot}</div>
       `;
@@ -1475,7 +1493,7 @@ async function bootstrap(): Promise<void> {
         <div class="stat-box"><span>City Health</span><strong>${hp} / ${CONFIG.city.maxHealth}</strong></div>
         <div class="stat-box"><span>Power / Runway</span><strong>${world.powerPlant.hp}/${world.powerPlant.maxHp} · ${world.airport.runwayDamaged ? 'Damaged' : 'Open'}</strong></div>
         <div class="stat-box"><span>Planes / Airport</span><strong>${world.planesLost} lost · ${world.airportBuildingsLost} bldgs</strong></div>
-        <div class="stat-box"><span>Fired / Spent</span><strong>${world.interceptorsFired} · $${spent} (${decoysIgnored} decoys)</strong></div>
+        <div class="stat-box"><span>Fired / Misses</span><strong>${world.interceptorsFired} fired · ${world.interceptorsMissed} missed ($${spent}, ${decoysIgnored} decoys)</strong></div>
       `;
     }
     hudCache.lastOutcomePhase = world.phase;
@@ -1495,6 +1513,49 @@ async function bootstrap(): Promise<void> {
         rig.addShake(CONFIG.explosions.interceptShake);
       }
     }
+    if (world.interceptorsMissed > seenMissCount) {
+      seenMissCount = world.interceptorsMissed;
+      if (!benchRunner.active) {
+        showToast('Interceptor missed — target survived!');
+      }
+    } else if (world.interceptorsMissed < seenMissCount) {
+      seenMissCount = world.interceptorsMissed;
+    }
+  }
+
+  function updateOddsBadge(alpha: number): void {
+    const hm =
+      world.phase === 'wave' && hoveredMissileId !== null
+        ? world.missiles.find((m) => m.id === hoveredMissileId && m.status === 'flying' && m.tracked)
+        : undefined;
+    if (!hm || hm.revealedDecoy) {
+      if (oddsBadgeEl.style.display !== 'none') oddsBadgeEl.style.display = 'none';
+      return;
+    }
+    const mx = hm.prevPos.x + (hm.pos.x - hm.prevPos.x) * alpha;
+    const my = hm.prevPos.y + (hm.pos.y - hm.prevPos.y) * alpha;
+    const mz = hm.prevPos.z + (hm.pos.z - hm.prevPos.z) * alpha;
+    oddsProj.set(mx, my, mz).project(rig.camera);
+    if (oddsProj.z > 1) {
+      oddsBadgeEl.style.display = 'none';
+      return;
+    }
+    const sx = (oddsProj.x * 0.5 + 0.5) * window.innerWidth;
+    const sy = (-oddsProj.y * 0.5 + 0.5) * window.innerHeight;
+    const icDef = getInterceptorDef(world.selectedInterceptor);
+    const rx = getReactionProgress(hm, world.selectedInterceptor);
+    const odds = estimateHitChanceForMissile(world, hm, world.selectedInterceptor);
+    const pct = Math.round(odds.chance * 100);
+    const tone = pct >= 70 ? 'good' : pct >= 50 ? 'warn' : 'low';
+    const text = odds.blockedByAlt
+      ? `TOO HIGH`
+      : !rx.ready
+        ? `LOCK ${rx.remaining.toFixed(1)}s · ${pct}%`
+        : `${icDef.shortName} ${pct}%`;
+    if (oddsBadgeEl.textContent !== text) oddsBadgeEl.textContent = text;
+    oddsBadgeEl.dataset.tone = odds.blockedByAlt ? 'low' : tone;
+    oddsBadgeEl.style.display = 'block';
+    oddsBadgeEl.style.transform = `translate3d(${Math.round(sx + 20)}px, ${Math.round(sy - 14)}px, 0)`;
   }
 
   setSetupTool(setupTool);
@@ -1594,6 +1655,7 @@ async function bootstrap(): Promise<void> {
     blobShadows.sync(world, lastAlpha, camDist);
     cityEffects.update(world.cityHits, dtReal, world.paused);
     minimap?.update(world, rig, now);
+    updateOddsBadge(lastAlpha);
     updateUI();
 
     renderer.render(scene, rig.camera);

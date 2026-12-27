@@ -503,6 +503,7 @@ export const CONFIG = {
       turnRateRad: 6.4,
       fuelSec: 7.5,
       reactionTimeSec: 1.0,
+      baseHitChance: 0.92,
       hitRadius: 7.5,
       maxFlightTime: 7.5,
       modelScale: 12.0,
@@ -525,6 +526,7 @@ export const CONFIG = {
       turnRateRad: 5.0,
       fuelSec: 10.0,
       reactionTimeSec: 1.0,
+      baseHitChance: 0.86,
       hitRadius: 8.5,
       maxFlightTime: 10.0,
       modelScale: 13.0,
@@ -547,6 +549,7 @@ export const CONFIG = {
       turnRateRad: 4.2,
       fuelSec: 12.0,
       reactionTimeSec: 2.0,
+      baseHitChance: 0.84,
       hitRadius: 8.5,
       maxFlightTime: 12.0,
       modelScale: 14.0,
@@ -581,6 +584,27 @@ export const CONFIG = {
     modelScale: 13.0,
     trailPoints: 26,
     autoFireCooldown: 0.42,
+  },
+
+  /** 8B probabilistic intercept odds (clamped to [35%, 90%]) & miss fly-past tuning. */
+  hitProbability: {
+    minChance: 0.35,
+    maxChance: 0.90,
+    /** Maximum accuracy drop at 100% of launcher range. */
+    rangePenaltyMax: 0.22,
+    /** Target speed reference (m/s) above which fast targets reduce hit probability. */
+    speedRef: 185,
+    /** Speed range above `speedRef` over which `speedPenaltyMax` applies. */
+    speedSpan: 220,
+    speedPenaltyMax: 0.20,
+    /** Combined lateral+vertical weave amplitude (m) reaching `weavePenaltyMax`. */
+    weaveRefAmp: 45,
+    weavePenaltyMax: 0.14,
+    /** Additional accuracy penalty against actively jinking or dodge-capable evasive threats. */
+    evasiveActivePenalty: 0.16,
+    evasiveCapablePenalty: 0.08,
+    /** Duration (seconds) a missed interceptor flies past before self-destructing. */
+    missFlyPastSec: 0.42,
   },
 
   explosions: {

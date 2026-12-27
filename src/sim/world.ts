@@ -112,6 +112,7 @@ export interface Interceptor {
   readonly variantId: InterceptorVariantId;
   readonly def: InterceptorDef;
   readonly launcherId: number;
+  readonly launchPos: Vec3;
   readonly targetMissileId: number;
   status: InterceptorStatus;
   pos: Vec3;
@@ -125,6 +126,11 @@ export interface Interceptor {
   lastKnownPos: Vec3;
   /** True while the target missile is actively tracked by radar. */
   trackingTarget: boolean;
+  /** 8B: true after rolling a miss; flies past target briefly and self-destructs. */
+  missedTarget: boolean;
+  missFlyPastTimer: number;
+  /** Missile IDs this interceptor has already rolled hit odds against (prevents re-rolling on fly-past). */
+  readonly rolledMissileIds: number[];
   /** Recent positions for rendering the exhaust trail. */
   readonly history: Vec3[];
 }
@@ -156,6 +162,7 @@ export interface SimWorld {
   interceptors: Interceptor[];
   nextInterceptorId: number;
   interceptorsFired: number;
+  interceptorsMissed: number;
   explosions: SimExplosion[];
   nextExplosionId: number;
   cityHits: number;
@@ -202,6 +209,7 @@ export function createWorld(terrain: Terrain): SimWorld {
     interceptors: [],
     nextInterceptorId: 1,
     interceptorsFired: 0,
+    interceptorsMissed: 0,
     explosions: [],
     nextExplosionId: 1,
     cityHits: 0,
@@ -634,6 +642,7 @@ export function startWave(world: SimWorld): boolean {
   world.missiles = createWave(world.terrain, facilityTargets);
   world.interceptors = [];
   world.interceptorsFired = 0;
+  world.interceptorsMissed = 0;
   world.explosions = [];
   world.trucks = [];
 
@@ -675,6 +684,7 @@ export function returnToSetupKeepLayout(world: SimWorld): void {
   world.missiles = createWave(world.terrain);
   world.interceptors = [];
   world.interceptorsFired = 0;
+  world.interceptorsMissed = 0;
   world.explosions = [];
   world.trucks = [];
   for (const u of world.units) {
@@ -710,6 +720,7 @@ export function resetToSetup(world: SimWorld): void {
   world.missiles = createWave(world.terrain);
   world.interceptors = [];
   world.interceptorsFired = 0;
+  world.interceptorsMissed = 0;
   world.explosions = [];
   world.trucks = [];
   world.nextTruckId = 1;
@@ -787,8 +798,107 @@ export function isPositionTracked(world: SimWorld, pos: Vec3): boolean {
 
 function activeInterceptorsFor(world: SimWorld, missileId: number): Interceptor[] {
   return world.interceptors.filter(
-    (ic) => ic.status === 'flying' && ic.targetMissileId === missileId,
+    (ic) => ic.status === 'flying' && !ic.missedTarget && ic.targetMissileId === missileId,
   );
+}
+
+/**
+ * 8B: Pure deterministic hit probability estimator in [0.35, 0.90] based on
+ * interceptor type, slant range from launcher, target speed, and manoeuvring.
+ * Used identically for pre-fire UI odds display and the actual intercept roll.
+ */
+export function computeHitChance(
+  variantId: InterceptorVariantId,
+  launcherPos: Vec3,
+  missile: Missile,
+): number {
+  const def = getInterceptorDef(variantId);
+  const hp = CONFIG.hitProbability;
+
+  // 1. Slant range fraction relative to this launcher's maximum engagement range.
+  const targetPos = missile.tracked ? missile.reportedPos : missile.pos;
+  const dist = distVec3(launcherPos, targetPos);
+  const rangeFrac = Math.max(0, Math.min(1.2, dist / Math.max(1, def.range)));
+  const rangePenalty = rangeFrac * hp.rangePenaltyMax;
+
+  // 2. Target speed penalty above baseline cruise speed.
+  const speedExcess = Math.max(0, missile.speed - hp.speedRef);
+  const speedFrac = Math.min(1.0, speedExcess / Math.max(1, hp.speedSpan));
+  const speedPenalty = speedFrac * hp.speedPenaltyMax;
+
+  // 3. Manoeuvring & evasive dodging penalty.
+  const weaveAmp = missile.def.lateralAmp + missile.def.verticalAmp;
+  const weaveFrac = Math.min(1.0, weaveAmp / Math.max(1, hp.weaveRefAmp));
+  let manoeuvrePenalty = weaveFrac * hp.weavePenaltyMax;
+  if (missile.dodgeTimeLeft > 0) {
+    manoeuvrePenalty += hp.evasiveActivePenalty;
+  } else if (missile.def.maxDodges > 0 && missile.dodgesRemaining > 0) {
+    manoeuvrePenalty += hp.evasiveCapablePenalty;
+  }
+
+  const raw = def.baseHitChance - rangePenalty - speedPenalty - manoeuvrePenalty;
+  return Math.max(hp.minChance, Math.min(hp.maxChance, raw));
+}
+
+export interface EstimatedHitOdds {
+  readonly chance: number;
+  readonly launcherId: number | null;
+  readonly inRange: boolean;
+  readonly blockedByAlt: boolean;
+}
+
+/**
+ * Estimate hit odds for firing `variantId` (defaults to `world.selectedInterceptor`)
+ * at `missile` from the best matching placed launcher before firing (8B).
+ */
+export function estimateHitChanceForMissile(
+  world: SimWorld,
+  missile: Missile,
+  variantId: InterceptorVariantId = world.selectedInterceptor,
+): EstimatedHitOdds {
+  const def = getInterceptorDef(variantId);
+  const targetPos = missile.tracked ? missile.reportedPos : missile.pos;
+  const blockedByAlt = targetPos.y > def.maxAltitude;
+
+  let bestReady: PlacedUnit | null = null;
+  let bestReadyDistSq = Infinity;
+  let nearestAny: PlacedUnit | null = null;
+  let nearestAnyDistSq = Infinity;
+
+  for (const u of world.units) {
+    if (u.type !== 'launcher' || u.variantId !== variantId) continue;
+    const dx = u.eyePos.x - targetPos.x;
+    const dz = u.eyePos.z - targetPos.z;
+    const dSq = dx * dx + dz * dz;
+    if (dSq < nearestAnyDistSq) {
+      nearestAnyDistSq = dSq;
+      nearestAny = u;
+    }
+    if (u.ammo > 0 && dSq <= u.range * u.range && dSq < bestReadyDistSq) {
+      bestReadyDistSq = dSq;
+      bestReady = u;
+    }
+  }
+
+  const refLauncher = bestReady ?? nearestAny;
+  if (!refLauncher) {
+    // Fallback hypothetical mid-range estimate if no launcher of that variant is placed yet.
+    const synthPos = vec3(CONFIG.city.x, CONFIG.terrain.cityGroundHeight + 7.5, CONFIG.city.z);
+    return {
+      chance: computeHitChance(variantId, synthPos, missile),
+      launcherId: null,
+      inRange: false,
+      blockedByAlt,
+    };
+  }
+
+  const inRange = nearestAnyDistSq <= refLauncher.range * refLauncher.range;
+  return {
+    chance: computeHitChance(variantId, refLauncher.eyePos, missile),
+    launcherId: refLauncher.id,
+    inRange: bestReady !== null || inRange,
+    blockedByAlt,
+  };
 }
 
 export interface ReactionProgress {
@@ -902,6 +1012,7 @@ export function fireInterceptor(
     variantId: def.id,
     def,
     launcherId: bestLauncher.id,
+    launchPos: cloneVec3(startPos),
     targetMissileId: target.id,
     status: 'flying',
     pos: cloneVec3(startPos),
@@ -912,6 +1023,9 @@ export function fireInterceptor(
     fuelRemaining: def.fuelSec,
     lastKnownPos: cloneVec3(targetPos),
     trackingTarget: true,
+    missedTarget: false,
+    missFlyPastTimer: 0,
+    rolledMissileIds: [],
     history: [cloneVec3(startPos)],
   };
 
@@ -1503,6 +1617,35 @@ export function stepWorld(world: SimWorld, dt: number): void {
 
     ic.prevPos = cloneVec3(ic.pos);
 
+    if (ic.missedTarget) {
+      // 8B: Missed interceptor flies past cleanly (respecting fuel & terrain) then self-destructs.
+      ic.trackingTarget = false;
+      ic.pos = addVec3(ic.pos, scaleVec3(ic.dir, ic.speed * dt));
+      if (ic.pos.y > maxAlt) {
+        ic.pos.y = maxAlt;
+        if (ic.dir.y > 0) ic.dir = normalizeVec3(vec3(ic.dir.x, 0, ic.dir.z));
+      }
+      ic.history.push(cloneVec3(ic.pos));
+      if (ic.history.length > maxTrail) {
+        ic.history.shift();
+      }
+
+      const terrainHitMiss = segmentHitsTerrain(world.terrain, ic.prevPos, ic.pos);
+      if (terrainHitMiss.hit) {
+        ic.status = 'crashed';
+        ic.pos = cloneVec3(terrainHitMiss.point);
+        pushExplosion(world, terrainHitMiss.point, 'intercept');
+        continue;
+      }
+
+      ic.missFlyPastTimer -= dt;
+      if (ic.missFlyPastTimer <= 0) {
+        ic.status = 'expired';
+        pushExplosion(world, ic.pos, 'dud');
+      }
+      continue;
+    }
+
     const target = world.missiles.find((m) => m.id === ic.targetMissileId);
     if (target && target.status === 'flying' && target.tracked) {
       const ageSinceScan = Math.max(0, world.time - target.lastScanTime);
@@ -1559,6 +1702,7 @@ export function stepWorld(world: SimWorld, dt: number): void {
     let hitPoint: Vec3 | null = null;
     for (const m of world.missiles) {
       if (m.status !== 'flying') continue;
+      if (ic.rolledMissileIds.includes(m.id)) continue;
       const combinedRadius = ic.def.hitRadius + m.def.hitRadius;
       const res = sweptSphereHit(ic.prevPos, ic.pos, m.prevPos, m.pos, combinedRadius);
       if (res.hit) {
@@ -1569,15 +1713,31 @@ export function stepWorld(world: SimWorld, dt: number): void {
     }
 
     if (hitMissile && hitPoint) {
-      hitMissile.status = 'destroyed';
-      hitMissile.tracked = false;
-      hitMissile.continuousTrackSec = 0;
-      ic.status = 'detonated';
-      ic.pos = cloneVec3(hitPoint);
-      world.score += hitMissile.def.isDecoy
-        ? CONFIG.scoring.decoyWasted
-        : CONFIG.scoring.interceptReal;
-      pushExplosion(world, hitPoint, hitMissile.def.isDecoy ? 'dud' : 'intercept');
+      ic.rolledMissileIds.push(hitMissile.id);
+      const hitChance = computeHitChance(ic.variantId, ic.launchPos, hitMissile);
+      const roll = world.rng();
+      if (roll < hitChance) {
+        hitMissile.status = 'destroyed';
+        hitMissile.tracked = false;
+        hitMissile.continuousTrackSec = 0;
+        ic.status = 'detonated';
+        ic.pos = cloneVec3(hitPoint);
+        world.score += hitMissile.def.isDecoy
+          ? CONFIG.scoring.decoyWasted
+          : CONFIG.scoring.interceptReal;
+        pushExplosion(world, hitPoint, hitMissile.def.isDecoy ? 'dud' : 'intercept');
+      } else {
+        // 8B: Miss! Interceptor streaks past (slightly deflected within turn-rate limit) and self-destructs.
+        ic.missedTarget = true;
+        ic.missFlyPastTimer = CONFIG.hitProbability.missFlyPastSec;
+        ic.trackingTarget = false;
+        world.interceptorsMissed += 1;
+        const sideSign = world.rng() < 0.5 ? 1 : -1;
+        const sideVec = normalizeVec3(vec3(-ic.dir.z * sideSign, 0.18, ic.dir.x * sideSign));
+        const flyPastDesired = normalizeVec3(addVec3(ic.dir, scaleVec3(sideVec, 0.35)));
+        ic.dir = steerDirection(ic.dir, flyPastDesired, ic.def.turnRateRad * dt);
+        pushExplosion(world, hitPoint, 'dud');
+      }
       continue;
     }
 

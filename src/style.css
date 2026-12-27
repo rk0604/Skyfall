@@ -873,3 +873,39 @@ body {
   color: #93c5fd;
   font-variant-numeric: tabular-nums;
 }
+
+/* 8B: Floating pre-fire hit-odds badge beside hovered tracked target */
+.odds-badge {
+  position: fixed;
+  left: 0;
+  top: 0;
+  display: none;
+  pointer-events: none;
+  z-index: 35;
+  padding: 3px 8px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.02em;
+  background: rgba(12, 18, 28, 0.9);
+  border: 1px solid rgba(148, 163, 184, 0.45);
+  color: #e2e8f0;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
+  white-space: nowrap;
+}
+
+.odds-badge[data-tone='good'] {
+  border-color: rgba(74, 222, 128, 0.75);
+  color: #86efac;
+}
+
+.odds-badge[data-tone='warn'] {
+  border-color: rgba(251, 191, 36, 0.8);
+  color: #fde047;
+}
+
+.odds-badge[data-tone='low'] {
+  border-color: rgba(248, 113, 113, 0.85);
+  color: #fca5a5;
+}

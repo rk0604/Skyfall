@@ -70,6 +70,8 @@ export interface InterceptorDef {
   readonly fuelSec: number;
   /** Continuous radar tracking time (seconds) required before this launcher can fire (8A). */
   readonly reactionTimeSec: number;
+  /** Baseline intercept probability before range/speed/manoeuvre penalties (8B). */
+  readonly baseHitChance: number;
   readonly hitRadius: number;
   readonly maxFlightTime: number;
   readonly modelScale: number;
