@@ -1,11 +1,25 @@
 import { CONFIG } from '../config';
+import { sweptSphereHit } from './collision';
 import { hasLineOfSight } from './los';
 import { createWave, sampleRoute, type Missile } from './missiles';
 import { heightAt, type Terrain } from './terrain';
-import { cloneVec3, vec3, type Vec3 } from './vec3';
+import {
+  addVec3,
+  cloneVec3,
+  distSqVec3,
+  distVec3,
+  dotVec3,
+  normalizeVec3,
+  scaleVec3,
+  subVec3,
+  vec3,
+  type Vec3,
+} from './vec3';
 
 export type GamePhase = 'setup' | 'wave';
 export type UnitType = 'radar' | 'launcher';
+export type InterceptorStatus = 'flying' | 'detonated' | 'expired';
+export type ExplosionKind = 'intercept' | 'city' | 'dud';
 
 export interface PlacedUnit {
   readonly id: number;
@@ -17,6 +31,32 @@ export interface PlacedUnit {
   readonly range: number;
   readonly cost: number;
   ammo: number;
+  readonly maxAmmo: number;
+}
+
+export interface Interceptor {
+  readonly id: number;
+  readonly launcherId: number;
+  readonly targetMissileId: number;
+  status: InterceptorStatus;
+  pos: Vec3;
+  prevPos: Vec3;
+  dir: Vec3;
+  speed: number;
+  age: number;
+  /** Last known position of the target missile (used if radar loses sight). */
+  lastKnownPos: Vec3;
+  /** True while the target missile is actively tracked by radar. */
+  trackingTarget: boolean;
+  /** Recent positions for rendering the exhaust trail. */
+  readonly history: Vec3[];
+}
+
+export interface SimExplosion {
+  readonly id: number;
+  readonly pos: Vec3;
+  readonly kind: ExplosionKind;
+  readonly createdAt: number;
 }
 
 export interface SimWorld {
@@ -29,6 +69,10 @@ export interface SimWorld {
   paused: boolean;
   slowMo: boolean;
   missiles: Missile[];
+  interceptors: Interceptor[];
+  nextInterceptorId: number;
+  explosions: SimExplosion[];
+  nextExplosionId: number;
   cityHits: number;
 }
 
@@ -43,6 +87,10 @@ export function createWorld(terrain: Terrain): SimWorld {
     paused: false,
     slowMo: false,
     missiles: createWave(terrain),
+    interceptors: [],
+    nextInterceptorId: 1,
+    explosions: [],
+    nextExplosionId: 1,
     cityHits: 0,
   };
 }
@@ -88,7 +136,8 @@ export function placeUnit(world: SimWorld, type: UnitType, x: number, z: number)
   const groundY = heightAt(world.terrain, x, z);
   const cost = unitCost(type);
   const range = unitRange(type);
-  const eyeOffset = type === 'radar' ? CONFIG.radar.dishHeight : 3.0;
+  const eyeOffset = type === 'radar' ? CONFIG.radar.dishHeight : 3.2;
+  const maxAmmo = type === 'launcher' ? CONFIG.launcher.ammoPerLauncher : 0;
 
   const unit: PlacedUnit = {
     id: world.nextUnitId++,
@@ -97,7 +146,8 @@ export function placeUnit(world: SimWorld, type: UnitType, x: number, z: number)
     eyePos: vec3(x, groundY + eyeOffset, z),
     range,
     cost,
-    ammo: type === 'launcher' ? CONFIG.launcher.ammoPerLauncher : 0,
+    ammo: maxAmmo,
+    maxAmmo,
   };
 
   world.units.push(unit);
@@ -119,6 +169,11 @@ export function startWave(world: SimWorld): boolean {
   world.cityHits = 0;
   world.paused = false;
   world.missiles = createWave(world.terrain);
+  world.interceptors = [];
+  world.explosions = [];
+  for (const u of world.units) {
+    if (u.type === 'launcher') u.ammo = u.maxAmmo;
+  }
   return true;
 }
 
@@ -132,6 +187,17 @@ export function resetToSetup(world: SimWorld): void {
   world.slowMo = false;
   world.cityHits = 0;
   world.missiles = createWave(world.terrain);
+  world.interceptors = [];
+  world.explosions = [];
+}
+
+/** Total interceptors remaining across all placed launchers. */
+export function totalAmmoRemaining(world: SimWorld): number {
+  let sum = 0;
+  for (const u of world.units) {
+    if (u.type === 'launcher') sum += u.ammo;
+  }
+  return sum;
 }
 
 /** Check whether any placed radar currently has clear line of sight to `pos`. */
@@ -145,6 +211,92 @@ export function isPositionTracked(world: SimWorld, pos: Vec3): boolean {
   return false;
 }
 
+/**
+ * Fire an interceptor at a tracked missile from the closest placed launcher
+ * that has ammo and is within range of the missile.
+ */
+export function fireInterceptor(
+  world: SimWorld,
+  missileId: number,
+): { ok: boolean; interceptor?: Interceptor; reason?: string } {
+  if (world.phase !== 'wave') return { ok: false, reason: 'Wave not active' };
+
+  const target = world.missiles.find((m) => m.id === missileId);
+  if (!target || target.status !== 'flying' || !target.tracked) {
+    return { ok: false, reason: 'Target not tracked' };
+  }
+
+  let bestLauncher: PlacedUnit | null = null;
+  let bestDistSq = Infinity;
+  let anyHasAmmo = false;
+
+  for (const u of world.units) {
+    if (u.type !== 'launcher') continue;
+    if (u.ammo <= 0) continue;
+    anyHasAmmo = true;
+    const dSq = distSqVec3(u.eyePos, target.pos);
+    if (dSq <= u.range * u.range && dSq < bestDistSq) {
+      bestDistSq = dSq;
+      bestLauncher = u;
+    }
+  }
+
+  if (!bestLauncher) {
+    return {
+      ok: false,
+      reason: anyHasAmmo ? 'Target out of launcher range' : 'No interceptors left',
+    };
+  }
+
+  bestLauncher.ammo -= 1;
+  const startPos = cloneVec3(bestLauncher.eyePos);
+  // Launch angled slightly skyward toward the target for a crisp SAM arc.
+  const toTarget = normalizeVec3(subVec3(target.pos, startPos));
+  const launchDir = normalizeVec3(vec3(toTarget.x, Math.max(0.45, toTarget.y + 0.35), toTarget.z));
+
+  const interceptor: Interceptor = {
+    id: world.nextInterceptorId++,
+    launcherId: bestLauncher.id,
+    targetMissileId: target.id,
+    status: 'flying',
+    pos: cloneVec3(startPos),
+    prevPos: cloneVec3(startPos),
+    dir: launchDir,
+    speed: CONFIG.interceptors.speed,
+    age: 0,
+    lastKnownPos: cloneVec3(target.pos),
+    trackingTarget: true,
+    history: [cloneVec3(startPos)],
+  };
+
+  world.interceptors.push(interceptor);
+  return { ok: true, interceptor };
+}
+
+function pushExplosion(world: SimWorld, pos: Vec3, kind: ExplosionKind): void {
+  world.explosions.push({
+    id: world.nextExplosionId++,
+    pos: cloneVec3(pos),
+    kind,
+    createdAt: world.time,
+  });
+}
+
+/** Rotate unit direction `cur` toward unit direction `desired` by at most `maxAngle` rad. */
+function steerDirection(cur: Vec3, desired: Vec3, maxAngle: number): Vec3 {
+  const d = Math.max(-1, Math.min(1, dotVec3(cur, desired)));
+  const angle = Math.acos(d);
+  if (angle <= maxAngle || angle < 1e-5) {
+    return cloneVec3(desired);
+  }
+  const t = maxAngle / angle;
+  // Spherical linear interpolation between unit vectors.
+  const sinA = Math.sin(angle);
+  const w0 = Math.sin((1 - t) * angle) / sinA;
+  const w1 = Math.sin(t * angle) / sinA;
+  return normalizeVec3(addVec3(scaleVec3(cur, w0), scaleVec3(desired, w1)));
+}
+
 /** Advance simulation by one fixed timestep `dt` (seconds). */
 export function stepWorld(world: SimWorld, dt: number): void {
   if (world.paused || world.phase !== 'wave') return;
@@ -152,6 +304,7 @@ export function stepWorld(world: SimWorld, dt: number): void {
 
   const city = CONFIG.city;
 
+  // 1. Advance incoming missiles.
   for (const m of world.missiles) {
     if (m.status === 'impacted' || m.status === 'destroyed') {
       m.tracked = false;
@@ -170,7 +323,6 @@ export function stepWorld(world: SimWorld, dt: number): void {
       continue;
     }
 
-    // Advance along route.
     m.prevPos = cloneVec3(m.pos);
     m.distance += m.speed * dt;
 
@@ -181,6 +333,7 @@ export function stepWorld(world: SimWorld, dt: number): void {
       m.status = 'impacted';
       m.tracked = false;
       world.cityHits += 1;
+      pushExplosion(world, m.pos, 'city');
       continue;
     }
 
@@ -195,10 +348,85 @@ export function stepWorld(world: SimWorld, dt: number): void {
       m.status = 'impacted';
       m.tracked = false;
       world.cityHits += 1;
+      pushExplosion(world, m.pos, 'city');
       continue;
     }
 
     m.tracked = isPositionTracked(world, m.pos);
+  }
+
+  // 2. Advance interceptors & run swept hit detection.
+  const combinedRadius = CONFIG.interceptors.hitRadius + CONFIG.missiles.hitRadius;
+  const maxTurn = CONFIG.interceptors.turnRateRad * dt;
+  const maxTrail = CONFIG.interceptors.trailPoints;
+
+  for (const ic of world.interceptors) {
+    if (ic.status !== 'flying') continue;
+
+    ic.age += dt;
+    ic.prevPos = cloneVec3(ic.pos);
+
+    const target = world.missiles.find((m) => m.id === ic.targetMissileId);
+    if (target && target.status === 'flying' && target.tracked) {
+      ic.lastKnownPos = cloneVec3(target.pos);
+      ic.trackingTarget = true;
+    } else {
+      ic.trackingTarget = false;
+    }
+
+    // Steer toward lastKnownPos (which equals live target.pos whenever tracked).
+    const toGoal = subVec3(ic.lastKnownPos, ic.pos);
+    const distToGoal = distVec3(ic.pos, ic.lastKnownPos);
+    if (distToGoal > 1e-4) {
+      const desiredDir = normalizeVec3(toGoal);
+      ic.dir = steerDirection(ic.dir, desiredDir, maxTurn);
+    }
+
+    ic.pos = addVec3(ic.pos, scaleVec3(ic.dir, ic.speed * dt));
+
+    // Keep history for smooth trail rendering.
+    ic.history.push(cloneVec3(ic.pos));
+    if (ic.history.length > maxTrail) {
+      ic.history.shift();
+    }
+
+    // Swept collision check against all flying missiles (prioritizing designated target).
+    let hitMissile: Missile | null = null;
+    let hitPoint: Vec3 | null = null;
+    for (const m of world.missiles) {
+      if (m.status !== 'flying') continue;
+      const res = sweptSphereHit(ic.prevPos, ic.pos, m.prevPos, m.pos, combinedRadius);
+      if (res.hit) {
+        hitMissile = m;
+        hitPoint = res.point;
+        break;
+      }
+    }
+
+    if (hitMissile && hitPoint) {
+      hitMissile.status = 'destroyed';
+      hitMissile.tracked = false;
+      ic.status = 'detonated';
+      ic.pos = cloneVec3(hitPoint);
+      pushExplosion(world, hitPoint, 'intercept');
+      continue;
+    }
+
+    // Expire if out of fuel, or if untracked and reached last known position.
+    const arrivedAtLastKnown =
+      !ic.trackingTarget &&
+      distVec3(ic.pos, ic.lastKnownPos) <= CONFIG.interceptors.lastKnownArriveRadius;
+
+    if (ic.age >= CONFIG.interceptors.maxFlightTime || arrivedAtLastKnown) {
+      ic.status = 'expired';
+      pushExplosion(world, ic.pos, 'dud');
+    }
+  }
+
+  // Prune finished explosions older than their render duration.
+  const keepAfter = world.time - CONFIG.explosions.duration - 0.5;
+  if (world.explosions.length > 0) {
+    world.explosions = world.explosions.filter((e) => e.createdAt >= keepAfter);
   }
 }
 

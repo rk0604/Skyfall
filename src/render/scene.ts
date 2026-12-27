@@ -42,9 +42,9 @@ export function buildScene(terrain: Terrain): BuiltScene {
   const terrainMesh = buildTerrainMesh(terrain);
   scene.add(terrainMesh);
 
-  // Dark ground plane beyond the map edges so the level doesn't float.
+  // Large ground plane beyond the map edges so the level never shows hard horizon corners.
   const ground = new THREE.Mesh(
-    new THREE.PlaneGeometry(600, 600),
+    new THREE.PlaneGeometry(2600, 2600),
     new THREE.MeshLambertMaterial({ color: 0x3a4d30 }),
   );
   ground.rotation.x = -Math.PI / 2;

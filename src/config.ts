@@ -173,7 +173,31 @@ export const CONFIG = {
     /** Interceptors carried by each placed launcher. */
     ammoPerLauncher: 4,
     /** Visual scale of the voxel launcher model. */
-    modelScale: 1.4,
+    modelScale: 1.55,
+  },
+
+  interceptors: {
+    /** Speed in voxels per second (faster than incoming missiles). */
+    speed: 46,
+    /** Max steering turn rate in radians per second. */
+    turnRateRad: 5.5,
+    /** Hit sphere radius combined with missile hitRadius for swept collision. */
+    hitRadius: 2.6,
+    /** Max flight time before self-destruct (seconds). */
+    maxFlightTime: 9.0,
+    /** Distance at which an untracked interceptor reaches last-known-pos and expires. */
+    lastKnownArriveRadius: 3.0,
+    /** Visual scale of the voxel interceptor model. */
+    modelScale: 1.35,
+    /** Number of sampled points in each interceptor's trail. */
+    trailPoints: 24,
+  },
+
+  explosions: {
+    /** Duration of a voxel explosion effect in seconds. */
+    duration: 0.85,
+    /** Number of debris voxel cubes per explosion. */
+    particleCount: 16,
   },
 } as const;
 

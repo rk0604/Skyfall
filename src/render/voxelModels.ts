@@ -188,37 +188,66 @@ export function buildRadarModel(): THREE.Group {
 export function buildLauncherModel(): THREE.Group {
   const group = new THREE.Group();
   const b = new VoxelBuilder();
-  const pad = 0x4f5b66;
-  const hull = 0x4b5d4e;
-  const trim = 0x333f36;
-  const tube = 0xe2e8f0;
+  const pad = 0x5c6670;
+  const hull = 0x4f6d52;
+  const trim = 0x2e3b31;
+  const tube = 0xf1f5f9;
   const cap = 0x4ade80;
 
-  // Heavy octagonal-style base pad + chassis
-  b.box(0, 0.25, 0, 2.8, 0.5, 2.8, pad);
-  b.box(0, 0.8, 0, 2.0, 0.65, 2.2, hull);
-  b.box(0, 1.25, 0, 1.3, 0.35, 1.3, trim);
+  // Heavy base pad + armoured chassis
+  b.box(0, 0.25, 0, 3.0, 0.5, 3.0, pad);
+  b.box(0, 0.85, 0, 2.2, 0.7, 2.4, hull);
+  b.box(0, 1.35, 0, 1.4, 0.35, 1.4, trim);
+  // Bright readiness accent stripe
+  b.box(0, 0.9, 1.22, 1.6, 0.22, 0.08, cap);
   group.add(b.mesh());
 
   // Angled quad missile pod
   const pod = new THREE.Group();
-  pod.position.set(0, 1.85, 0);
+  pod.position.set(0, 2.0, 0);
   pod.rotation.x = -Math.PI / 5; // tilted skyward towards north (-Z)
   const p = new VoxelBuilder();
-  p.box(0, 0, 0, 1.7, 0.95, 1.9, trim);
+  p.box(0, 0, 0, 1.9, 1.05, 2.1, trim);
   const offsets: [number, number][] = [
-    [-0.42, 0.22],
-    [0.42, 0.22],
-    [-0.42, -0.22],
-    [0.42, -0.22],
+    [-0.48, 0.26],
+    [0.48, 0.26],
+    [-0.48, -0.26],
+    [0.48, -0.26],
   ];
   for (const [ox, oy] of offsets) {
-    p.box(ox, oy, 0, 0.38, 0.38, 2.2, tube);
-    p.box(ox, oy, -1.12, 0.34, 0.34, 0.14, cap);
+    p.box(ox, oy, 0, 0.44, 0.44, 2.4, tube);
+    p.box(ox, oy, -1.22, 0.4, 0.4, 0.18, cap);
   }
   pod.add(p.mesh());
   group.add(pod);
 
   group.name = 'launcher';
+  return group;
+}
+
+/**
+ * Original voxel SAM interceptor missile, oriented with nose pointing along +Z.
+ */
+export function buildInterceptorModel(): THREE.Group {
+  const group = new THREE.Group();
+  const b = new VoxelBuilder();
+  const body = 0xf1f5f9;
+  const nose = 0x38bdf8;
+  const fin = 0x0ea5e9;
+  const glow = 0x7dd3fc;
+
+  // Slim white fuselage along Z
+  b.box(0, 0, 0, 0.38, 0.38, 1.9, body);
+  // Cyan seeker nose (+Z)
+  b.box(0, 0, 1.15, 0.28, 0.28, 0.45, nose);
+  b.box(0, 0, 1.48, 0.16, 0.16, 0.26, nose);
+  // Cruciform tail fins (-Z)
+  b.box(0, 0, -0.78, 1.05, 0.1, 0.42, fin);
+  b.box(0, 0, -0.78, 0.1, 1.05, 0.42, fin);
+  // Bright thruster glow (-Z)
+  b.box(0, 0, -1.08, 0.3, 0.3, 0.28, glow);
+
+  group.add(b.mesh());
+  group.name = 'interceptor';
   return group;
 }

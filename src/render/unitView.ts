@@ -11,57 +11,98 @@ interface UnitVisual {
   readonly dish?: THREE.Object3D;
 }
 
+interface HoloDome {
+  readonly group: THREE.Group;
+  readonly shellMat: THREE.MeshBasicMaterial;
+  readonly gridMat: THREE.LineBasicMaterial;
+  readonly ringMat: THREE.LineBasicMaterial;
+}
+
 const COLOR_RADAR = 0x38bdf8;
 const COLOR_LAUNCHER = 0x4ade80;
 const COLOR_INVALID = 0xf87171;
 
-/** Build a translucent holographic range dome (hemisphere + wireframe shell + ground ring). */
-function buildHoloDome(): {
-  group: THREE.Group;
-  shellMat: THREE.MeshBasicMaterial;
-  wireMat: THREE.MeshBasicMaterial;
-  ringMat: THREE.LineBasicMaterial;
-} {
+/**
+ * Clean holographic range dome: soft translucent hemisphere + crisp latitude
+ * rings and meridian arcs (no messy diagonal triangle wireframe edges).
+ */
+function buildHoloDome(): HoloDome {
   const group = new THREE.Group();
 
-  // Unit-radius hemisphere (scaled to `range` when previewing).
-  const hemiGeom = new THREE.SphereGeometry(1, 32, 16, 0, Math.PI * 2, 0, Math.PI * 0.52);
+  const hemiGeom = new THREE.SphereGeometry(1, 40, 20, 0, Math.PI * 2, 0, Math.PI * 0.5);
   const shellMat = new THREE.MeshBasicMaterial({
     color: COLOR_RADAR,
     transparent: true,
-    opacity: 0.14,
+    opacity: 0.11,
     depthWrite: false,
     side: THREE.DoubleSide,
   });
   const shell = new THREE.Mesh(hemiGeom, shellMat);
 
-  const wireGeom = new THREE.SphereGeometry(1.002, 20, 10, 0, Math.PI * 2, 0, Math.PI * 0.52);
-  const wireMat = new THREE.MeshBasicMaterial({
+  // Build clean latitude & longitude line segments (no diagonals).
+  const segVerts: number[] = [];
+  const latAngles = [0.22, 0.48, 0.76, 1.08]; // elevation angles from ground (radians)
+  const circleSegs = 64;
+  for (const elev of latAngles) {
+    const r = Math.cos(elev);
+    const y = Math.sin(elev);
+    for (let i = 0; i < circleSegs; i++) {
+      const a0 = (i / circleSegs) * Math.PI * 2;
+      const a1 = ((i + 1) / circleSegs) * Math.PI * 2;
+      segVerts.push(Math.cos(a0) * r, y, Math.sin(a0) * r);
+      segVerts.push(Math.cos(a1) * r, y, Math.sin(a1) * r);
+    }
+  }
+  const meridians = 8;
+  const arcSegs = 20;
+  for (let m = 0; m < meridians; m++) {
+    const az = (m / meridians) * Math.PI; // full arch from one side to opposite
+    const cx = Math.cos(az);
+    const sz = Math.sin(az);
+    for (let i = 0; i < arcSegs; i++) {
+      const e0 = (i / arcSegs) * Math.PI;
+      const e1 = ((i + 1) / arcSegs) * Math.PI;
+      const r0 = Math.cos(e0);
+      const y0 = Math.sin(e0);
+      const r1 = Math.cos(e1);
+      const y1 = Math.sin(e1);
+      segVerts.push(cx * r0, y0, sz * r0);
+      segVerts.push(cx * r1, y1, sz * r1);
+    }
+  }
+
+  const gridGeom = new THREE.BufferGeometry();
+  gridGeom.setAttribute('position', new THREE.Float32BufferAttribute(segVerts, 3));
+  const gridMat = new THREE.LineBasicMaterial({
     color: COLOR_RADAR,
-    wireframe: true,
     transparent: true,
-    opacity: 0.22,
+    opacity: 0.28,
     depthWrite: false,
   });
-  const wire = new THREE.Mesh(wireGeom, wireMat);
+  const grid = new THREE.LineSegments(gridGeom, gridMat);
 
   // Crisp base ring.
-  const segs = 64;
   const pts: THREE.Vector3[] = [];
-  for (let i = 0; i < segs; i++) {
-    const a = (i / segs) * Math.PI * 2;
-    pts.push(new THREE.Vector3(Math.cos(a), 0.15, Math.sin(a)));
+  for (let i = 0; i < circleSegs; i++) {
+    const a = (i / circleSegs) * Math.PI * 2;
+    pts.push(new THREE.Vector3(Math.cos(a), 0.08, Math.sin(a)));
   }
   const ringGeom = new THREE.BufferGeometry().setFromPoints(pts);
   const ringMat = new THREE.LineBasicMaterial({
     color: COLOR_RADAR,
     transparent: true,
-    opacity: 0.75,
+    opacity: 0.78,
   });
   const ring = new THREE.LineLoop(ringGeom, ringMat);
 
-  group.add(shell, wire, ring);
-  return { group, shellMat, wireMat, ringMat };
+  group.add(shell, grid, ring);
+  return { group, shellMat, gridMat, ringMat };
+}
+
+function setDomeColor(dome: HoloDome, hex: number): void {
+  dome.shellMat.color.setHex(hex);
+  dome.gridMat.color.setHex(hex);
+  dome.ringMat.color.setHex(hex);
 }
 
 function buildRangeRing(radius: number, color: number): THREE.LineLoop {
@@ -81,8 +122,8 @@ function buildRangeRing(radius: number, color: number): THREE.LineLoop {
 }
 
 /**
- * Renders placed radars & launchers, plus the holographic placement preview
- * dome during setup.
+ * Renders placed radars & launchers, the placement preview dome, and the
+ * holographic dome for any selected unit.
  */
 export class UnitView {
   readonly group = new THREE.Group();
@@ -92,7 +133,10 @@ export class UnitView {
   private readonly previewGroup = new THREE.Group();
   private readonly radarGhost: THREE.Group;
   private readonly launcherGhost: THREE.Group;
-  private readonly dome: ReturnType<typeof buildHoloDome>;
+  private readonly previewDome: HoloDome;
+
+  // Selected unit holographic dome + highlight ring
+  private readonly selectedDome: HoloDome;
 
   constructor() {
     this.group.name = 'units';
@@ -101,11 +145,15 @@ export class UnitView {
     this.radarGhost.scale.setScalar(CONFIG.radar.modelScale);
     this.launcherGhost = buildLauncherModel();
     this.launcherGhost.scale.setScalar(CONFIG.launcher.modelScale);
-    this.dome = buildHoloDome();
+    this.previewDome = buildHoloDome();
 
-    this.previewGroup.add(this.radarGhost, this.launcherGhost, this.dome.group);
+    this.previewGroup.add(this.radarGhost, this.launcherGhost, this.previewDome.group);
     this.previewGroup.visible = false;
-    this.group.add(this.previewGroup);
+
+    this.selectedDome = buildHoloDome();
+    this.selectedDome.group.visible = false;
+
+    this.group.add(this.previewGroup, this.selectedDome.group);
   }
 
   /** Update the placement preview under the cursor during setup. */
@@ -123,11 +171,21 @@ export class UnitView {
     this.radarGhost.visible = type === 'radar';
     this.launcherGhost.visible = type === 'launcher';
 
-    this.dome.group.scale.setScalar(range);
+    this.previewDome.group.scale.setScalar(range);
     const color = !valid ? COLOR_INVALID : type === 'radar' ? COLOR_RADAR : COLOR_LAUNCHER;
-    this.dome.shellMat.color.setHex(color);
-    this.dome.wireMat.color.setHex(color);
-    this.dome.ringMat.color.setHex(color);
+    setDomeColor(this.previewDome, color);
+  }
+
+  /** Show or hide the holographic range dome around a selected placed unit. */
+  setSelectedUnit(unit: PlacedUnit | null): void {
+    if (!unit) {
+      this.selectedDome.group.visible = false;
+      return;
+    }
+    this.selectedDome.group.visible = true;
+    this.selectedDome.group.position.set(unit.pos.x, unit.pos.y, unit.pos.z);
+    this.selectedDome.group.scale.setScalar(unit.range);
+    setDomeColor(this.selectedDome, unit.type === 'radar' ? COLOR_RADAR : COLOR_LAUNCHER);
   }
 
   /** Sync placed unit meshes and animate radar dishes. */
@@ -141,9 +199,8 @@ export class UnitView {
         vis = this.createVisual(u);
         this.visuals.set(u.id, vis);
       }
-      // Show stronger range rings in setup, subtle during wave.
       (vis.ring.material as THREE.LineBasicMaterial).opacity =
-        world.phase === 'setup' ? 0.42 : 0.16;
+        world.phase === 'setup' ? 0.35 : 0.14;
 
       if (vis.dish && !world.paused) {
         const speed = world.slowMo ? CONFIG.radar.spinSpeed * CONFIG.sim.slowMoScale : CONFIG.radar.spinSpeed;

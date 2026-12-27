@@ -27,8 +27,9 @@ Designed to work with a trackpad or a mouse.
 | W A S D / arrow keys | Pan |
 | Q / E | Rotate |
 | R / F | Tilt |
+| 0 / Esc | Select / inspect placed unit (shows stats & range dome) |
 | 1 / 2 | Select Radar or Launcher (setup) |
-| Click (without dragging) | Place unit (setup) |
+| Click (without dragging) | Place unit (setup) · Fire interceptor at tracked missile (wave) · Inspect unit |
 | Z | Undo last placement (setup) |
 | Space | Pause / resume (during wave) |
 | Hold Shift | Slow motion |
