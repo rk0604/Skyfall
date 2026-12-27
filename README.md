@@ -16,11 +16,11 @@ npm run build    # type-check + production bundle into dist/
 
 ## How to Play
 
-1. **Setup Phase:** Spend your budget (\$350) placing **Radars** (\$75) and **Launchers** (\$100) anywhere in the valley or on hilltops. Hovering previews a see-through holographic range dome. Placements lock once the wave begins.
-2. **Wave Phase:** Press **Start Wave**. Six fast missiles with varied speeds and 3D weaving trajectories (cruise, boost-glide, aeroballistic) approach from beyond the northern mountain ridge.
-3. **Line of Sight:** Missiles are only revealed and targetable when at least one placed radar has clear line of sight to them — mountains and hills hide them.
-4. **Intercept:** Click a tracked missile (or toggle **Auto-Fire** with `T`) to launch a homing interceptor from the closest in-range launcher with ammo. If radar loses sight behind a hill, the interceptor flies to the missile's last known position and resumes homing if it reappears.
-5. **Win / Lose:** The city survives 3 hits and the 4th loses. Clear all 6 missiles with the city standing to win.
+1. **Setup Phase:** Spend your budget (\$400) placing any combination of **Radars** (Long-Range Search, Fire Control, Mobile) and **Launchers** (Short-Range Iron Dome, Long-Range S-400/Patriot, High-Altitude THAAD) from the left sidebar. Hover any unit button to view its full stats popup. Press `X` to aim Fire Control's narrow 105° sector.
+2. **Wave Phase:** Press **Start Wave**. Eight threats approach from beyond the northern ridge — Ballistic, Cruise, Hypersonic Gliders, **Evasive Strikers** (2 sideways dodges with cooldown and speed loss after each), and Decoys.
+3. **Line of Sight & Intelligence:** Missiles are revealed only when a radar has clear terrain line of sight and sector coverage. Sustained tracking reveals decoys (harmless) and shows remaining dodges on evasive threats.
+4. **Intercept:** Use keys `1`–`3` to choose your interceptor type and click a tracked threat (or toggle **Auto-Fire** with `T`). Interceptors have max turn rates, limited fuel, and collide with terrain/mountains instead of phasing through them. Beat evasive missiles by firing two staggered interceptors.
+5. **Redo / Edit / Win / Lose:** Use **Redo Wave (Same Setup)** or **Edit Current Setup** anytime without losing your layout. The city survives 3 hits and the 4th loses.
 
 ## Controls
 

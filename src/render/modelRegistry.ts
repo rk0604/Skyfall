@@ -365,6 +365,22 @@ export function getThreatGeometry(modelId: string): THREE.BufferGeometry {
       b.box(0, 0, -1.25, 0.45, 0.24, 0.3, 0xff9f1c);
       return b.build();
     }
+    if (modelId === 'threat-evasive') {
+      // Agile twin-thruster evasive striker with forward canards and orange/dark-steel livery
+      b.box(0, 0, 0.0, 0.62, 0.36, 2.0, 0x27272a);
+      b.box(0, 0, 1.2, 0.42, 0.28, 0.55, 0xf97316);
+      b.box(0, 0, 1.62, 0.22, 0.2, 0.36, 0xfef08a);
+      // Forward maneuvering canards
+      b.box(-0.55, 0, 0.72, 0.55, 0.1, 0.34, 0xf97316);
+      b.box(0.55, 0, 0.72, 0.55, 0.1, 0.34, 0xf97316);
+      // Swept main wings
+      b.box(-0.9, 0, -0.35, 1.05, 0.14, 0.72, 0x52525b);
+      b.box(0.9, 0, -0.35, 1.05, 0.14, 0.72, 0x52525b);
+      // Twin vectoring nozzles
+      b.box(-0.24, 0, -1.18, 0.24, 0.24, 0.32, 0xfb923c);
+      b.box(0.24, 0, -1.18, 0.24, 0.24, 0.32, 0xfb923c);
+      return b.build();
+    }
     if (modelId === 'threat-decoy') {
       // Sleek lightweight decoy glider
       b.box(0, 0, -0.1, 0.46, 0.46, 1.9, 0x52525b);

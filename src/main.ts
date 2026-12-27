@@ -28,7 +28,9 @@ import {
   createWorld,
   fireInterceptor,
   placeUnit,
+  removeUnitById,
   resetToSetup,
+  returnToSetupKeepLayout,
   startWave,
   stepWorld,
   totalAmmoRemaining,
@@ -41,6 +43,11 @@ type SetupTool =
   | { kind: 'select' }
   | { kind: 'radar'; variantId: RadarVariantId }
   | { kind: 'launcher'; variantId: InterceptorVariantId };
+
+type PopupTarget =
+  | { kind: 'radar'; variantId: RadarVariantId }
+  | { kind: 'launcher'; variantId: InterceptorVariantId }
+  | null;
 
 type GraphicsQuality = 'high' | 'low';
 
@@ -89,6 +96,7 @@ scene.add(
 );
 
 let setupTool: SetupTool = { kind: 'radar', variantId: 'search' };
+let hoveredPopup: PopupTarget = null;
 let radarFacingRad = 0; // 0 = North (-Z), rotated in 45° steps with X key
 let selectedUnitId: number | null = null;
 let hoveredMissileId: number | null = null;
@@ -102,7 +110,7 @@ function rebakeShadows(): void {
   }
 }
 
-// Async Web Worker for radar coverage texture baking (never stalls frames).
+// Async Web Worker for radar coverage texture baking (supports multiple radars!).
 let coverageWorker: Worker | null = null;
 let coverageReqId = 0;
 try {
@@ -284,40 +292,120 @@ function triggerDamageFlash(): void {
   damageFlashTimer = window.setTimeout(() => damageFlashEl.classList.remove('visible'), 280);
 }
 
-// Top HUD bar
-const hudEl = document.createElement('div');
-hudEl.className = 'hud';
-hudEl.innerHTML = `
-  <div class="hud-left">
-    <div class="hud-card">
-      <div class="hud-label">City Health</div>
+// ============================================================================
+// LEFT SIDEBAR HUD (keeps the central valley & city 100% unobstructed)
+// ============================================================================
+const radarBtnsHtml = RADAR_CATALOG.map(
+  (r) =>
+    `<button class="side-tool-btn" data-tool="radar" data-variant="${r.id}" type="button"><span>${r.shortName}</span><span class="price-tag">$${r.cost}</span></button>`,
+).join('');
+const launcherBtnsHtml = INTERCEPTOR_CATALOG.map(
+  (ic) =>
+    `<button class="side-tool-btn" data-tool="launcher" data-variant="${ic.id}" type="button"><span>[${ic.hotkey}] ${ic.shortName}</span><span class="price-tag">$${ic.cost}</span></button>`,
+).join('');
+const waveIcBtnsHtml = INTERCEPTOR_CATALOG.map(
+  (ic) =>
+    `<button class="side-tool-btn wave-ic-btn" data-ic="${ic.id}" type="button"><span>[${ic.hotkey}] ${ic.shortName}</span><span class="ic-ammo price-tag">0</span></button>`,
+).join('');
+
+const sidebarEl = document.createElement('aside');
+sidebarEl.className = 'side-hud';
+sidebarEl.innerHTML = `
+  <div class="side-header">
+    <span class="side-brand">SKYFALL</span>
+    <span class="time-pill" id="hud-time">SETUP</span>
+  </div>
+
+  <div class="side-section stats-section">
+    <div class="stat-line">
+      <span class="hud-label">City Health</span>
       <div class="health-pips" id="hud-health-pips"></div>
     </div>
-    <div class="hud-card">
-      <div class="hud-label">Interceptors</div>
-      <div class="hud-value" id="hud-ammo">0</div>
+    <div class="stat-grid">
+      <div class="mini-stat">
+        <span class="hud-label">Interceptors</span>
+        <strong id="hud-ammo">0</strong>
+      </div>
+      <div class="mini-stat">
+        <span class="hud-label">Threats</span>
+        <strong id="hud-missiles">0 / 0</strong>
+      </div>
     </div>
-    <div class="hud-card">
-      <div class="hud-label">Threats Left</div>
-      <div class="hud-value" id="hud-missiles">0 / 0</div>
-    </div>
-    <div class="time-pill" id="hud-time">SETUP</div>
   </div>
-  <div class="hud-right">
-    <button class="hud-btn" id="btn-graphics" type="button">[G] Graphics: High</button>
-    <button class="hud-btn" id="btn-autofire" type="button">[T] Auto-Fire: OFF</button>
-    <button class="hud-btn" id="btn-restart-top" type="button" style="display:none">Restart</button>
+
+  <div class="side-section" id="setup-panel">
+    <div class="budget-row">
+      <span class="hud-label">Budget</span>
+      <strong class="budget-val" id="budget-pill">$400</strong>
+    </div>
+    <button class="side-tool-btn" id="btn-select" type="button"><span>[0] Select / Inspect</span></button>
+
+    <div class="group-heading">
+      <span>Radars</span>
+      <button class="mini-btn" id="btn-rotate-radar" type="button" title="Rotate narrow sector 45°">[X] Aim</button>
+    </div>
+    <div class="btn-stack">${radarBtnsHtml}</div>
+
+    <div class="group-heading"><span>Launchers (Loadout)</span></div>
+    <div class="btn-stack">${launcherBtnsHtml}</div>
+
+    <div class="action-row">
+      <button class="tool-btn secondary" id="btn-undo" type="button">[Z] Undo</button>
+      <button class="start-btn" id="btn-start" type="button">Start Wave</button>
+    </div>
+  </div>
+
+  <div class="side-section" id="wave-panel" style="display:none">
+    <div class="group-heading"><span>Fire Interceptor (1–3)</span></div>
+    <div class="btn-stack">${waveIcBtnsHtml}</div>
+    <div class="group-heading"><span>Wave Actions</span></div>
+    <div class="btn-stack">
+      <button class="side-tool-btn action-accent" id="btn-redo-wave" type="button"><span>Redo Wave (Same Setup)</span></button>
+      <button class="side-tool-btn" id="btn-edit-setup" type="button"><span>Edit Current Setup</span></button>
+      <button class="side-tool-btn danger-btn" id="btn-full-reset" type="button"><span>Clear & New Setup</span></button>
+    </div>
   </div>
 `;
-document.body.appendChild(hudEl);
+document.body.appendChild(sidebarEl);
 
-const hudHealthPips = hudEl.querySelector<HTMLDivElement>('#hud-health-pips')!;
-const hudAmmo = hudEl.querySelector<HTMLDivElement>('#hud-ammo')!;
-const hudMissiles = hudEl.querySelector<HTMLDivElement>('#hud-missiles')!;
-const hudTime = hudEl.querySelector<HTMLDivElement>('#hud-time')!;
-const btnGraphics = hudEl.querySelector<HTMLButtonElement>('#btn-graphics')!;
-const btnAutoFire = hudEl.querySelector<HTMLButtonElement>('#btn-autofire')!;
-const btnRestartTop = hudEl.querySelector<HTMLButtonElement>('#btn-restart-top')!;
+// Floating Unit Spec Popup positioned right next to the left sidebar
+const unitPopupEl = document.createElement('div');
+unitPopupEl.className = 'unit-popup';
+document.body.appendChild(unitPopupEl);
+
+// Top-right quick toggles (Graphics, Auto-Fire, Perf)
+const topRightEl = document.createElement('div');
+topRightEl.className = 'top-right-bar';
+topRightEl.innerHTML = `
+  <button class="hud-btn" id="btn-perf" type="button">[P] Perf</button>
+  <button class="hud-btn" id="btn-graphics" type="button">[G] Graphics: High</button>
+  <button class="hud-btn" id="btn-autofire" type="button">[T] Auto-Fire: OFF</button>
+`;
+document.body.appendChild(topRightEl);
+
+const hudHealthPips = sidebarEl.querySelector<HTMLDivElement>('#hud-health-pips')!;
+const hudAmmo = sidebarEl.querySelector<HTMLElement>('#hud-ammo')!;
+const hudMissiles = sidebarEl.querySelector<HTMLElement>('#hud-missiles')!;
+const hudTime = sidebarEl.querySelector<HTMLSpanElement>('#hud-time')!;
+const setupPanel = sidebarEl.querySelector<HTMLDivElement>('#setup-panel')!;
+const wavePanel = sidebarEl.querySelector<HTMLDivElement>('#wave-panel')!;
+const budgetPill = sidebarEl.querySelector<HTMLElement>('#budget-pill')!;
+const btnSelect = sidebarEl.querySelector<HTMLButtonElement>('#btn-select')!;
+const btnRotateRadar = sidebarEl.querySelector<HTMLButtonElement>('#btn-rotate-radar')!;
+const btnUndo = sidebarEl.querySelector<HTMLButtonElement>('#btn-undo')!;
+const btnStart = sidebarEl.querySelector<HTMLButtonElement>('#btn-start')!;
+const btnRedoWave = sidebarEl.querySelector<HTMLButtonElement>('#btn-redo-wave')!;
+const btnEditSetup = sidebarEl.querySelector<HTMLButtonElement>('#btn-edit-setup')!;
+const btnFullReset = sidebarEl.querySelector<HTMLButtonElement>('#btn-full-reset')!;
+const radarBtns = Array.from(sidebarEl.querySelectorAll<HTMLButtonElement>('[data-tool="radar"]'));
+const launcherBtns = Array.from(
+  sidebarEl.querySelectorAll<HTMLButtonElement>('[data-tool="launcher"]'),
+);
+const waveIcBtns = Array.from(sidebarEl.querySelectorAll<HTMLButtonElement>('.wave-ic-btn'));
+
+const btnPerf = topRightEl.querySelector<HTMLButtonElement>('#btn-perf')!;
+const btnGraphics = topRightEl.querySelector<HTMLButtonElement>('#btn-graphics')!;
+const btnAutoFire = topRightEl.querySelector<HTMLButtonElement>('#btn-autofire')!;
 
 function applyGraphicsQuality(q: GraphicsQuality): void {
   graphicsQuality = q;
@@ -355,57 +443,10 @@ function showToast(msg: string): void {
   toastTimer = window.setTimeout(() => toastEl.classList.remove('visible'), 1800);
 }
 
-// Inspector card
+// Bottom-right inspector card (clickable when Remove button is shown in setup)
 const inspectorEl = document.createElement('div');
 inspectorEl.className = 'inspector';
 document.body.appendChild(inspectorEl);
-
-// Data-driven Setup Loadout Toolbar (Pick 1 Radar + Interceptor Loadout within budget)
-const setupBar = document.createElement('div');
-setupBar.className = 'setup-bar';
-const radarBtnsHtml = RADAR_CATALOG.map(
-  (r) =>
-    `<button class="tool-btn" data-tool="radar" data-variant="${r.id}" type="button" title="${r.name} · Range ${r.range}m · FOV ${r.fovDeg}° · Scan ${r.scanIntervalSec}s">${r.shortName} ($${r.cost})</button>`,
-).join('');
-const launcherBtnsHtml = INTERCEPTOR_CATALOG.map(
-  (ic) =>
-    `<button class="tool-btn" data-tool="launcher" data-variant="${ic.id}" type="button" title="${ic.name} · ${ic.ammoPerLauncher} ammo · Range ${ic.range}m · Max Alt ${ic.maxAltitude}m">[${ic.hotkey}] ${ic.shortName} ($${ic.cost})</button>`,
-).join('');
-
-setupBar.innerHTML = `
-  <div class="budget-pill" id="budget-pill"></div>
-  <button class="tool-btn" id="btn-select" type="button">[0] Select</button>
-  <span class="bar-group-label">Radar (1):</span>
-  ${radarBtnsHtml}
-  <button class="tool-btn secondary" id="btn-rotate-radar" type="button" title="Rotate narrow radar sector 45°">[X] Aim</button>
-  <span class="bar-group-label">Loadout:</span>
-  ${launcherBtnsHtml}
-  <button class="tool-btn secondary" id="btn-undo" type="button">[Z] Undo</button>
-  <button class="start-btn" id="btn-start" type="button">Start Wave</button>
-`;
-document.body.appendChild(setupBar);
-
-const budgetPill = setupBar.querySelector<HTMLDivElement>('#budget-pill')!;
-const btnSelect = setupBar.querySelector<HTMLButtonElement>('#btn-select')!;
-const btnRotateRadar = setupBar.querySelector<HTMLButtonElement>('#btn-rotate-radar')!;
-const btnUndo = setupBar.querySelector<HTMLButtonElement>('#btn-undo')!;
-const btnStart = setupBar.querySelector<HTMLButtonElement>('#btn-start')!;
-const radarBtns = Array.from(setupBar.querySelectorAll<HTMLButtonElement>('[data-tool="radar"]'));
-const launcherBtns = Array.from(
-  setupBar.querySelectorAll<HTMLButtonElement>('[data-tool="launcher"]'),
-);
-
-// Wave Interceptor Selector Bar (Keys 1-3 select which interceptor type to fire)
-const waveBar = document.createElement('div');
-waveBar.className = 'setup-bar wave-bar';
-waveBar.innerHTML =
-  `<span class="bar-group-label">Fire Type:</span>` +
-  INTERCEPTOR_CATALOG.map(
-    (ic) =>
-      `<button class="tool-btn wave-ic-btn" data-ic="${ic.id}" type="button" title="${ic.name} · Max Alt ${ic.maxAltitude}m · Range ${ic.range}m">[${ic.hotkey}] ${ic.shortName}: <span class="ic-ammo">0</span></button>`,
-  ).join('');
-document.body.appendChild(waveBar);
-const waveIcBtns = Array.from(waveBar.querySelectorAll<HTMLButtonElement>('.wave-ic-btn'));
 
 // Win / Lose modal overlay
 const outcomeEl = document.createElement('div');
@@ -417,8 +458,9 @@ outcomeEl.innerHTML = `
     <p class="outcome-sub" id="outcome-sub"></p>
     <div class="outcome-stats" id="outcome-stats"></div>
     <div class="outcome-actions">
-      <button class="start-btn" id="btn-replay-layout" type="button">Replay Wave (Keep Layout)</button>
-      <button class="tool-btn" id="btn-new-setup" type="button">New Setup</button>
+      <button class="start-btn" id="btn-replay-layout" type="button">Redo Wave (Keep Setup)</button>
+      <button class="tool-btn" id="btn-edit-from-outcome" type="button">Edit Setup</button>
+      <button class="tool-btn secondary" id="btn-new-setup" type="button">Clear Setup</button>
     </div>
   </div>
 `;
@@ -429,6 +471,7 @@ const outcomeTitle = outcomeEl.querySelector<HTMLHeadingElement>('#outcome-title
 const outcomeSub = outcomeEl.querySelector<HTMLParagraphElement>('#outcome-sub')!;
 const outcomeStats = outcomeEl.querySelector<HTMLDivElement>('#outcome-stats')!;
 const btnReplayLayout = outcomeEl.querySelector<HTMLButtonElement>('#btn-replay-layout')!;
+const btnEditFromOutcome = outcomeEl.querySelector<HTMLButtonElement>('#btn-edit-from-outcome')!;
 const btnNewSetup = outcomeEl.querySelector<HTMLButtonElement>('#btn-new-setup')!;
 
 function toggleAutoFire(): void {
@@ -440,12 +483,23 @@ function beginWave(): void {
   if (startWave(world)) {
     hoverPoint = null;
     hoveredMissileId = null;
+    hoveredPopup = null;
     seenExplosionId = 0;
     accumulator = 0;
     rebakeShadows();
     rebakeRadarCoverage();
     updateUI();
   }
+}
+
+function editCurrentSetup(): void {
+  returnToSetupKeepLayout(world);
+  hoveredMissileId = null;
+  seenExplosionId = 0;
+  accumulator = 0;
+  rebakeShadows();
+  rebakeRadarCoverage();
+  updateUI();
 }
 
 function fullRestart(): void {
@@ -473,8 +527,7 @@ function setSetupTool(tool: SetupTool): void {
   for (const b of launcherBtns) {
     b.classList.toggle('active', tool.kind === 'launcher' && b.dataset.variant === tool.variantId);
   }
-  const isNarrowRadar =
-    tool.kind === 'radar' && getRadarDef(tool.variantId).fovDeg < 360;
+  const isNarrowRadar = tool.kind === 'radar' && getRadarDef(tool.variantId).fovDeg < 360;
   btnRotateRadar.style.display = isNarrowRadar ? 'inline-block' : 'none';
   updateUI();
 }
@@ -484,20 +537,45 @@ function selectWaveInterceptor(variantId: InterceptorVariantId): void {
   updateUI();
 }
 
+// Wire hover popups on all radar, launcher, and wave interceptor buttons
 btnSelect.addEventListener('click', () => setSetupTool({ kind: 'select' }));
 for (const b of radarBtns) {
-  b.addEventListener('click', () =>
-    setSetupTool({ kind: 'radar', variantId: b.dataset.variant as RadarVariantId }),
-  );
+  const vid = b.dataset.variant as RadarVariantId;
+  b.addEventListener('click', () => setSetupTool({ kind: 'radar', variantId: vid }));
+  b.addEventListener('mouseenter', () => {
+    hoveredPopup = { kind: 'radar', variantId: vid };
+    updateUnitPopup();
+  });
+  b.addEventListener('mouseleave', () => {
+    hoveredPopup = null;
+    updateUnitPopup();
+  });
 }
 for (const b of launcherBtns) {
-  b.addEventListener('click', () =>
-    setSetupTool({ kind: 'launcher', variantId: b.dataset.variant as InterceptorVariantId }),
-  );
+  const vid = b.dataset.variant as InterceptorVariantId;
+  b.addEventListener('click', () => setSetupTool({ kind: 'launcher', variantId: vid }));
+  b.addEventListener('mouseenter', () => {
+    hoveredPopup = { kind: 'launcher', variantId: vid };
+    updateUnitPopup();
+  });
+  b.addEventListener('mouseleave', () => {
+    hoveredPopup = null;
+    updateUnitPopup();
+  });
 }
 for (const b of waveIcBtns) {
-  b.addEventListener('click', () => selectWaveInterceptor(b.dataset.ic as InterceptorVariantId));
+  const vid = b.dataset.ic as InterceptorVariantId;
+  b.addEventListener('click', () => selectWaveInterceptor(vid));
+  b.addEventListener('mouseenter', () => {
+    hoveredPopup = { kind: 'launcher', variantId: vid };
+    updateUnitPopup();
+  });
+  b.addEventListener('mouseleave', () => {
+    hoveredPopup = null;
+    updateUnitPopup();
+  });
 }
+
 btnRotateRadar.addEventListener('click', () => {
   radarFacingRad = (radarFacingRad + Math.PI / 4) % (Math.PI * 2);
 });
@@ -511,23 +589,25 @@ btnUndo.addEventListener('click', () => {
   updateUI();
 });
 btnStart.addEventListener('click', beginWave);
+btnRedoWave.addEventListener('click', beginWave);
+btnEditSetup.addEventListener('click', editCurrentSetup);
+btnFullReset.addEventListener('click', fullRestart);
+btnReplayLayout.addEventListener('click', beginWave);
+btnEditFromOutcome.addEventListener('click', editCurrentSetup);
+btnNewSetup.addEventListener('click', fullRestart);
+
 btnGraphics.addEventListener('click', () =>
   applyGraphicsQuality(graphicsQuality === 'high' ? 'low' : 'high'),
 );
 btnAutoFire.addEventListener('click', toggleAutoFire);
-btnRestartTop.addEventListener('click', fullRestart);
-btnReplayLayout.addEventListener('click', beginWave);
-btnNewSetup.addEventListener('click', fullRestart);
-
-// Sync initial active button highlights after hudCache is declared below.
-waveBar.style.display = 'none';
 
 const perfOverlay = new PerfOverlay(params.has('perf') || params.has('bench'));
+btnPerf.addEventListener('click', () => perfOverlay.toggle());
 
 const hint = document.createElement('div');
 hint.className = 'hint';
 hint.textContent =
-  'Drag: pan · Scroll/pinch: zoom · Sideways/Q E: rotate · 1-3: interceptor type · X: aim radar · T: auto-fire · G: graphics · P: perf · Space: pause · Shift: slow-mo';
+  'Drag: pan · Scroll/pinch: zoom · Sideways/Q E: rotate · 1-3: interceptor · X: aim radar · T: auto-fire · Space: pause · Shift: slow-mo';
 document.body.appendChild(hint);
 
 const benchRunner = new BenchmarkRunner({
@@ -560,6 +640,14 @@ window.addEventListener('keydown', (e) => {
     toggleAutoFire();
   } else if (e.code === 'KeyX' && !e.repeat && world.phase === 'setup') {
     radarFacingRad = (radarFacingRad + Math.PI / 4) % (Math.PI * 2);
+  } else if ((e.code === 'Delete' || e.code === 'Backspace') && world.phase === 'setup' && selectedUnitId !== null) {
+    const removed = removeUnitById(world, selectedUnitId);
+    if (removed) {
+      selectedUnitId = null;
+      rebakeShadows();
+      if (removed.type === 'radar') rebakeRadarCoverage();
+      updateUI();
+    }
   } else if (e.code === 'Digit0' || e.code === 'Escape') {
     if (world.phase === 'setup') {
       setSetupTool({ kind: 'select' });
@@ -621,7 +709,56 @@ resize();
 let last = performance.now();
 let accumulator = 0;
 const fixedDt = CONFIG.sim.fixedDt;
+let prevPopupKey = '';
 let prevInspectorKey = '';
+
+/** Show rich specs popup beside the sidebar on button hover (or active setup tool). */
+function updateUnitPopup(): void {
+  const target: PopupTarget =
+    hoveredPopup ??
+    (world.phase === 'setup' && setupTool.kind !== 'select'
+      ? setupTool
+      : null);
+
+  if (!target) {
+    if (prevPopupKey !== '') {
+      prevPopupKey = '';
+      unitPopupEl.classList.remove('visible');
+    }
+    return;
+  }
+
+  const key = `${target.kind}:${target.variantId}`;
+  if (key === prevPopupKey) return;
+  prevPopupKey = key;
+
+  if (target.kind === 'radar') {
+    const r = getRadarDef(target.variantId);
+    unitPopupEl.innerHTML = `
+      <div class="inspector-title radar-title">${r.name}</div>
+      <div class="popup-desc">${r.description}</div>
+      <div class="inspector-row"><span>Cost</span><span>$${r.cost}</span></div>
+      <div class="inspector-row"><span>Detection Range</span><span>${r.range} m</span></div>
+      <div class="inspector-row"><span>Sector FOV</span><span>${r.fovDeg}°</span></div>
+      <div class="inspector-row"><span>Scan Refresh</span><span>${r.scanIntervalSec}s</span></div>
+      <div class="inspector-row"><span>Intel / Decoy ID</span><span>${r.decoyRevealMult}×</span></div>
+      <div class="inspector-row"><span>Dish Height</span><span>+${r.dishHeight} m</span></div>
+    `;
+  } else {
+    const ic = getInterceptorDef(target.variantId);
+    unitPopupEl.innerHTML = `
+      <div class="inspector-title launcher-title">${ic.name}</div>
+      <div class="popup-desc">${ic.description}</div>
+      <div class="inspector-row"><span>Cost</span><span>$${ic.cost} (${ic.ammoPerLauncher} ammo)</span></div>
+      <div class="inspector-row"><span>Engagement Range</span><span>${ic.range} m</span></div>
+      <div class="inspector-row"><span>Max Altitude</span><span>${ic.maxAltitude} m</span></div>
+      <div class="inspector-row"><span>Speed</span><span>${ic.speed} vox/s</span></div>
+      <div class="inspector-row"><span>Turn Rate</span><span>${ic.turnRateRad} rad/s</span></div>
+      <div class="inspector-row"><span>Fuel Endurance</span><span>${ic.fuelSec}s</span></div>
+    `;
+  }
+  unitPopupEl.classList.add('visible');
+}
 
 function updateInspector(): void {
   const hoveredMissile =
@@ -634,7 +771,6 @@ function updateInspector(): void {
       hoveredMissile.reportedPos.x - CONFIG.city.x,
       hoveredMissile.reportedPos.z - CONFIG.city.z,
     );
-    // Keep decoys disguised as "Unidentified" until radar tracks them long enough to reveal!
     const titleLabel = hoveredMissile.revealedDecoy
       ? `Track #${hoveredMissile.id} · DECOY (Harmless)`
       : hoveredMissile.def.isDecoy
@@ -642,18 +778,30 @@ function updateInspector(): void {
         : `Track #${hoveredMissile.id} · ${hoveredMissile.def.name}`;
     const titleCls = hoveredMissile.revealedDecoy ? 'decoy-title' : 'missile-title';
     const icName = getInterceptorDef(world.selectedInterceptor).shortName;
+    const dodgeRow =
+      hoveredMissile.def.maxDodges > 0
+        ? `<div class="inspector-row"><span>Dodges Left</span><span>${
+            hoveredMissile.dodgesRevealed
+              ? `${hoveredMissile.dodgesRemaining} / ${hoveredMissile.def.maxDodges}`
+              : 'Scanning...'
+          }</span></div>`
+        : '';
     const foot = hoveredMissile.revealedDecoy
       ? 'Confirmed decoy · Save your interceptors'
-      : `Click to fire [${icName}] interceptor`;
+      : hoveredMissile.dodgesRevealed && hoveredMissile.dodgesRemaining > 0
+        ? 'Evasive! Fire two staggered interceptors'
+        : `Click to fire [${icName}] interceptor`;
 
-    const key = `m:${hoveredMissile.id}:${hoveredMissile.revealedDecoy}:${hoveredMissile.reportedPos.y.toFixed(0)}:${distCity.toFixed(0)}:${icName}`;
+    const key = `m:${hoveredMissile.id}:${hoveredMissile.revealedDecoy}:${hoveredMissile.dodgesRevealed}:${hoveredMissile.dodgesRemaining}:${hoveredMissile.speed.toFixed(1)}:${hoveredMissile.reportedPos.y.toFixed(0)}:${distCity.toFixed(0)}:${icName}`;
     if (key === prevInspectorKey) return;
     prevInspectorKey = key;
+    inspectorEl.classList.remove('interactive');
     inspectorEl.innerHTML = `
       <div class="inspector-title ${titleCls}">${titleLabel}</div>
       <div class="inspector-row"><span>Speed</span><span>${hoveredMissile.speed.toFixed(1)} vox/s</span></div>
       <div class="inspector-row"><span>Altitude</span><span>${hoveredMissile.reportedPos.y.toFixed(1)} m</span></div>
       <div class="inspector-row"><span>To City</span><span>${distCity.toFixed(0)} m</span></div>
+      ${dodgeRow}
       <div class="inspector-foot">${foot}</div>
     `;
     inspectorEl.classList.add('visible');
@@ -665,43 +813,68 @@ function updateInspector(): void {
   if (!unit || world.phase === 'won' || world.phase === 'lost') {
     if (prevInspectorKey !== '') {
       prevInspectorKey = '';
-      inspectorEl.classList.remove('visible');
+      inspectorEl.classList.remove('visible', 'interactive');
     }
     return;
   }
 
+  const canRemove = world.phase === 'setup';
   if (unit.type === 'radar' && unit.radarDef) {
     const trackingCount =
       world.phase === 'wave'
         ? world.missiles.filter(
             (m) =>
               m.status === 'flying' &&
-              hasRadarDetection(world.terrain, unit.eyePos, m.pos, unit.range, unit.facingRad, unit.fovDeg),
+              hasRadarDetection(
+                world.terrain,
+                unit.eyePos,
+                m.pos,
+                unit.range,
+                unit.facingRad,
+                unit.fovDeg,
+              ),
           ).length
         : 0;
     const key = `r:${unit.id}:${world.phase}:${trackingCount}`;
     if (key === prevInspectorKey) return;
     prevInspectorKey = key;
+    inspectorEl.classList.toggle('interactive', canRemove);
     inspectorEl.innerHTML = `
-      <div class="inspector-title radar-title">${unit.radarDef.name}</div>
+      <div class="inspector-title radar-title">${unit.radarDef.name} #${unit.id}</div>
       <div class="inspector-row"><span>Range</span><span>${unit.range} m</span></div>
       <div class="inspector-row"><span>Sector FOV</span><span>${unit.fovDeg}°</span></div>
       <div class="inspector-row"><span>Update Rate</span><span>${unit.radarDef.scanIntervalSec}s</span></div>
       <div class="inspector-row"><span>Dish Elevation</span><span>${unit.eyePos.y.toFixed(1)} m</span></div>
       <div class="inspector-row"><span>Tracking</span><span>${world.phase === 'wave' ? `${trackingCount} active` : 'Standby'}</span></div>
+      ${canRemove ? `<button class="remove-unit-btn" id="btn-remove-unit" type="button">Remove (Refund $${unit.cost})</button>` : ''}
     `;
   } else if (unit.interceptorDef) {
     const def = unit.interceptorDef;
-    const key = `l:${unit.id}:${unit.ammo}`;
+    const key = `l:${unit.id}:${unit.ammo}:${world.phase}`;
     if (key === prevInspectorKey) return;
     prevInspectorKey = key;
+    inspectorEl.classList.toggle('interactive', canRemove);
     inspectorEl.innerHTML = `
-      <div class="inspector-title launcher-title">${def.name}</div>
+      <div class="inspector-title launcher-title">${def.name} #${unit.id}</div>
       <div class="inspector-row"><span>Interceptors</span><span>${unit.ammo} / ${unit.maxAmmo}</span></div>
       <div class="inspector-row"><span>Range</span><span>${unit.range} m</span></div>
       <div class="inspector-row"><span>Max Altitude</span><span>${def.maxAltitude} m</span></div>
-      <div class="inspector-row"><span>Speed</span><span>${def.speed} vox/s</span></div>
+      <div class="inspector-row"><span>Speed / Fuel</span><span>${def.speed} v/s · ${def.fuelSec}s</span></div>
+      ${canRemove ? `<button class="remove-unit-btn" id="btn-remove-unit" type="button">Remove (Refund $${unit.cost})</button>` : ''}
     `;
+  }
+
+  const remBtn = inspectorEl.querySelector<HTMLButtonElement>('#btn-remove-unit');
+  if (remBtn) {
+    remBtn.addEventListener('click', () => {
+      const removed = removeUnitById(world, unit.id);
+      if (removed) {
+        selectedUnitId = null;
+        rebakeShadows();
+        if (removed.type === 'radar') rebakeRadarCoverage();
+        updateUI();
+      }
+    });
   }
   inspectorEl.classList.add('visible');
 }
@@ -737,9 +910,8 @@ function updateUI(): void {
 
   if (hudCache.phase !== world.phase) {
     hudCache.phase = world.phase;
-    setupBar.style.display = isSetup ? 'flex' : 'none';
-    waveBar.style.display = isWave ? 'flex' : 'none';
-    btnRestartTop.style.display = isSetup ? 'none' : 'inline-block';
+    setupPanel.style.display = isSetup ? 'flex' : 'none';
+    wavePanel.style.display = isWave ? 'flex' : 'none';
   }
 
   const hp = cityHealth(world);
@@ -750,7 +922,7 @@ function updateUI(): void {
 
   const ammo = totalAmmoRemaining(world);
   const inAir = world.interceptors.filter((ic) => ic.status === 'flying').length;
-  const ammoText = inAir > 0 ? `${ammo} (${inAir} in air)` : `${ammo}`;
+  const ammoText = inAir > 0 ? `${ammo} (${inAir}↗)` : `${ammo}`;
   if (hudCache.ammoText !== ammoText) {
     hudCache.ammoText = ammoText;
     hudAmmo.textContent = ammoText;
@@ -763,9 +935,7 @@ function updateUI(): void {
     (m) => m.status === 'flying' && m.tracked && !m.revealedDecoy,
   ).length;
   const missilesText =
-    isWave && tracked > 0
-      ? `${remaining} (${tracked} tracked)`
-      : `${remaining} / ${CONFIG.missiles.count}`;
+    isWave && tracked > 0 ? `${remaining} (${tracked}👁)` : `${remaining} / ${CONFIG.missiles.count}`;
   if (hudCache.missilesText !== missilesText) {
     hudCache.missilesText = missilesText;
     hudMissiles.textContent = missilesText;
@@ -813,23 +983,22 @@ function updateUI(): void {
   }
 
   if (isSetup) {
-    const existingRadar = world.units.find((u) => u.type === 'radar');
-    const effBudget = world.budget + (existingRadar ? existingRadar.cost : 0);
-    const budgetKey = `${world.budget}:${effBudget}:${world.units.length}:${existingRadar?.variantId ?? ''}`;
+    const radarCount = world.units.filter((u) => u.type === 'radar').length;
+    const budgetKey = `${world.budget}:${world.units.length}:${radarCount}`;
     if (hudCache.budgetKey !== budgetKey) {
       hudCache.budgetKey = budgetKey;
-      budgetPill.textContent = `Budget: $${world.budget}`;
+      budgetPill.textContent = `$${world.budget}`;
       for (const b of radarBtns) {
         const def = getRadarDef(b.dataset.variant as RadarVariantId);
-        b.disabled = effBudget < def.cost;
+        b.disabled = world.budget < def.cost;
       }
       for (const b of launcherBtns) {
         const def = getInterceptorDef(b.dataset.variant as InterceptorVariantId);
         b.disabled = world.budget < def.cost;
       }
       btnUndo.disabled = world.units.length === 0;
-      btnStart.disabled = !existingRadar;
-      btnStart.title = !existingRadar ? 'Place a radar first to detect incoming threats' : '';
+      btnStart.disabled = radarCount === 0;
+      btnStart.title = radarCount === 0 ? 'Place at least one radar to detect incoming threats' : '';
     }
   }
 
@@ -866,7 +1035,7 @@ function updateUI(): void {
     outcomeTitle.textContent = won ? 'City Defended' : 'City Destroyed';
     outcomeSub.textContent = won
       ? 'You cleared the wave with the city still standing.'
-      : 'Four warheads struck the city. Adjust your radar & interceptor loadout and try again.';
+      : 'Four warheads struck the city. Redo the wave or tweak your radar & launcher positions.';
     outcomeStats.innerHTML = `
       <div class="stat-box"><span>Warheads Stopped</span><strong>${destroyedReal} / ${realThreats.length}</strong></div>
       <div class="stat-box"><span>City Health</span><strong>${hp} / ${CONFIG.city.maxHealth}</strong></div>
@@ -876,6 +1045,7 @@ function updateUI(): void {
   }
   hudCache.lastOutcomePhase = world.phase;
 
+  updateUnitPopup();
   updateInspector();
 }
 

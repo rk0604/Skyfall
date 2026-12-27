@@ -8,6 +8,7 @@ export interface RadarDef {
   readonly id: RadarVariantId;
   readonly name: string;
   readonly shortName: string;
+  readonly description: string;
   readonly modelId: string;
   readonly cost: number;
   readonly range: number;
@@ -35,6 +36,19 @@ export interface ThreatDef {
   readonly damage: number;
   readonly isDecoy: boolean;
   readonly revealTrackTime: number;
+  /** Number of evasive sideways jinks (0 for non-evasive threats). */
+  readonly maxDodges: number;
+  /** Proximity distance to incoming interceptor that triggers a dodge. */
+  readonly dodgeTriggerDist: number;
+  /** Cooldown between dodges in seconds. */
+  readonly dodgeCooldownSec: number;
+  /** Fractional permanent speed loss after each dodge (e.g. 0.22 = -22%). */
+  readonly dodgeSpeedLoss: number;
+  /** Sideways displacement (voxels) executed over `dodgeDurationSec`. */
+  readonly dodgeImpulse: number;
+  readonly dodgeDurationSec: number;
+  /** Track time required before remaining dodges are revealed on HUD/reticle. */
+  readonly dodgeRevealTrackTime: number;
   readonly modelScale: number;
   readonly trailHeadHex: number;
 }
@@ -43,6 +57,7 @@ export interface InterceptorDef {
   readonly id: InterceptorVariantId;
   readonly name: string;
   readonly shortName: string;
+  readonly description: string;
   readonly hotkey: string;
   readonly modelId: string;
   readonly launcherModelId: string;
@@ -52,6 +67,7 @@ export interface InterceptorDef {
   readonly maxAltitude: number;
   readonly speed: number;
   readonly turnRateRad: number;
+  readonly fuelSec: number;
   readonly hitRadius: number;
   readonly maxFlightTime: number;
   readonly modelScale: number;

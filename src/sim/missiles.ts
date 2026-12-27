@@ -33,9 +33,19 @@ export interface Missile {
   reportedPos: Vec3;
   prevReportedPos: Vec3;
   lastScanTime: number;
-  /** Cumulative weighted radar track time (reveals decoys once >= def.revealTrackTime). */
+  /** Cumulative weighted radar track time (reveals decoys & evasive dodges). */
   trackAccumSec: number;
   revealedDecoy: boolean;
+  /** Evasive jink state (data-driven via `def.maxDodges`). */
+  dodgesRemaining: number;
+  dodgeCooldown: number;
+  dodgeOffset: Vec3;
+  dodgeVel: Vec3;
+  dodgeTimeLeft: number;
+  dodgesRevealed: boolean;
+  speedMult: number;
+  /** Recent actual positions for rendering trails accurately during lateral jinks. */
+  readonly history: Vec3[];
 }
 
 /**
@@ -105,14 +115,14 @@ const ROUTE_WAYPOINTS_2D: [number, number][][] = [
   ],
 ];
 
-/** Balanced wave mix showcasing all 4 threat variants (6 real threats + 2 decoys). */
+/** Balanced wave mix showcasing all 5 threat variants (6 real warheads including 2 evasive + 2 decoys). */
 const WAVE_THREAT_MIX: ThreatVariantId[] = [
   'cruise',
   'ballistic',
-  'hypersonic',
+  'evasive',
   'decoy',
-  'cruise',
   'hypersonic',
+  'evasive',
   'decoy',
   'ballistic',
 ];
@@ -327,6 +337,14 @@ export function createWave(terrain?: Terrain): Missile[] {
       lastScanTime: -999,
       trackAccumSec: 0,
       revealedDecoy: false,
+      dodgesRemaining: def.maxDodges,
+      dodgeCooldown: 0,
+      dodgeOffset: vec3(0, 0, 0),
+      dodgeVel: vec3(0, 0, 0),
+      dodgeTimeLeft: 0,
+      dodgesRevealed: false,
+      speedMult: 1.0,
+      history: [cloneVec3(start.pos)],
     });
 
     const gap =

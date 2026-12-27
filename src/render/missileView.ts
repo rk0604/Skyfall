@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { CONFIG } from '../config';
-import { sampleRoute, type Missile } from '../sim/missiles';
+import type { Missile } from '../sim/missiles';
 import type { SimWorld } from '../sim/world';
 import { getSharedUnitMaterial, getThreatGeometry } from './modelRegistry';
 
@@ -10,11 +10,13 @@ interface MissileSlot {
   readonly trailPositions: Float32Array;
   readonly reticle: THREE.LineLoop;
   readonly reticleMat: THREE.LineBasicMaterial;
+  readonly dodgePips: THREE.Mesh[];
   currentModelId: string;
 }
 
 const M = CONFIG.missiles;
 const POOL_SIZE = 16;
+const MAX_DODGE_PIPS = 2;
 
 function createSharedReticleGeometry(): THREE.BufferGeometry {
   const s = 3.8;
@@ -44,20 +46,30 @@ function createSharedTrailColors(): THREE.BufferAttribute {
 }
 
 /**
- * Pooled renderer for tracked threats (supporting all data-driven threat
- * variants and `.vox` overrides), exhaust trails, and target/decoy reticles.
+ * Pooled renderer for tracked threats (supporting all data-driven variants and
+ * `.vox` overrides), accurate jink contrails, target/decoy reticles, and 3D
+ * remaining-dodge pips above revealed evasive missiles.
  */
 export class MissileView {
   readonly group = new THREE.Group();
   private readonly pool: MissileSlot[] = [];
   private readonly reticleGeom: THREE.BufferGeometry;
+  private readonly dodgePipGeom: THREE.BufferGeometry;
+  private readonly dodgePipMat: THREE.MeshBasicMaterial;
   private readonly trailMat: THREE.LineBasicMaterial;
   private readonly lookTarget = new THREE.Vector3();
   private readonly proj = new THREE.Vector3();
+  private readonly camRight = new THREE.Vector3();
+  private readonly camUp = new THREE.Vector3();
 
   constructor() {
     this.group.name = 'missiles';
     this.reticleGeom = createSharedReticleGeometry();
+    this.dodgePipGeom = new THREE.OctahedronGeometry(0.75, 0);
+    this.dodgePipMat = new THREE.MeshBasicMaterial({
+      color: 0xfacc15,
+      depthTest: false,
+    });
     const sharedColors = createSharedTrailColors();
     this.trailMat = new THREE.LineBasicMaterial({
       vertexColors: true,
@@ -92,6 +104,15 @@ export class MissileView {
       reticle.renderOrder = 20;
       reticle.visible = false;
 
+      const dodgePips: THREE.Mesh[] = [];
+      for (let k = 0; k < MAX_DODGE_PIPS; k++) {
+        const pip = new THREE.Mesh(this.dodgePipGeom, this.dodgePipMat);
+        pip.renderOrder = 21;
+        pip.visible = false;
+        this.group.add(pip);
+        dodgePips.push(pip);
+      }
+
       this.group.add(mesh, trail, reticle);
       this.pool.push({
         mesh,
@@ -99,14 +120,17 @@ export class MissileView {
         trailPositions,
         reticle,
         reticleMat,
+        dodgePips,
         currentModelId: 'threat-cruise',
       });
     }
   }
 
   sync(world: SimWorld, alpha: number, camera: THREE.Camera, hoveredMissileId: number | null): void {
-    let used = 0;
+    this.camRight.set(1, 0, 0).applyQuaternion(camera.quaternion);
+    this.camUp.set(0, 1, 0).applyQuaternion(camera.quaternion);
 
+    let used = 0;
     for (const m of world.missiles) {
       if (m.status !== 'flying' || !m.tracked) continue;
       if (used >= this.pool.length) break;
@@ -123,6 +147,7 @@ export class MissileView {
         slot.mesh.visible = false;
         slot.trail.visible = false;
         slot.reticle.visible = false;
+        for (const pip of slot.dodgePips) pip.visible = false;
       }
     }
   }
@@ -169,7 +194,6 @@ export class MissileView {
     camera: THREE.Camera,
     hovered: boolean,
   ): void {
-    // Swap shared geometry reference if this slot renders a different threat variant.
     if (slot.currentModelId !== m.def.modelId) {
       slot.mesh.geometry = getThreatGeometry(m.def.modelId);
       slot.currentModelId = m.def.modelId;
@@ -184,24 +208,41 @@ export class MissileView {
     this.lookTarget.set(x + m.dir.x, y + m.dir.y, z + m.dir.z);
     slot.mesh.lookAt(this.lookTarget);
 
-    // Reticle colour: revealed decoy turns muted amber-grey; real threats are bright red (yellow on hover).
     slot.reticle.position.set(x, y, z);
     slot.reticle.quaternion.copy(camera.quaternion);
     slot.reticle.scale.setScalar(hovered ? 1.45 : m.revealedDecoy ? 0.85 : 1.0);
-    const baseHex = m.revealedDecoy ? 0x9ca3af : 0xff4d4f;
+    const baseHex = m.revealedDecoy ? 0x9ca3af : m.def.maxDodges > 0 ? 0xf97316 : 0xff4d4f;
     slot.reticleMat.color.setHex(hovered ? 0xffe066 : baseHex);
-    slot.reticleMat.opacity = hovered ? 1.0 : m.revealedDecoy ? 0.55 : 0.84;
+    slot.reticleMat.opacity = hovered ? 1.0 : m.revealedDecoy ? 0.55 : 0.86;
 
+    // Show remaining dodge pips above reticle once tracked long enough.
+    const showDodges = m.dodgesRevealed ? Math.min(MAX_DODGE_PIPS, m.dodgesRemaining) : 0;
+    for (let k = 0; k < MAX_DODGE_PIPS; k++) {
+      const pip = slot.dodgePips[k];
+      pip.visible = k < showDodges;
+      if (pip.visible) {
+        const spacing = 1.9;
+        const offsetX = (k - (showDodges - 1) * 0.5) * spacing;
+        const upDist = 5.4;
+        pip.position.set(
+          x + this.camUp.x * upDist + this.camRight.x * offsetX,
+          y + this.camUp.y * upDist + this.camRight.y * offsetX,
+          z + this.camUp.z * upDist + this.camRight.z * offsetX,
+        );
+        pip.quaternion.copy(camera.quaternion);
+      }
+    }
+
+    // Use recorded missile history so evasive sideways jinks show crisply in the trail.
     const count = M.trailPoints;
-    const stepLen = 0.85;
-    const stepBack = Math.max(0, m.distance - m.speed * CONFIG.sim.fixedDt * (1 - alpha));
+    const hist = m.history;
     const arr = slot.trailPositions;
     arr[0] = x;
     arr[1] = y;
     arr[2] = z;
     for (let i = 1; i < count; i++) {
-      const d = Math.max(0, stepBack - i * stepLen);
-      const p = sampleRoute(m.route, d).pos;
+      const idx = Math.max(0, hist.length - 1 - i);
+      const p = hist[idx] ?? m.pos;
       arr[i * 3] = p.x;
       arr[i * 3 + 1] = p.y;
       arr[i * 3 + 2] = p.z;
@@ -211,6 +252,8 @@ export class MissileView {
 
   dispose(): void {
     this.reticleGeom.dispose();
+    this.dodgePipGeom.dispose();
+    this.dodgePipMat.dispose();
     this.trailMat.dispose();
     for (const slot of this.pool) {
       slot.trail.geometry.dispose();

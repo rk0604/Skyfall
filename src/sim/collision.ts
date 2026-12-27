@@ -1,4 +1,5 @@
-import { dotVec3, lerpVec3, subVec3, type Vec3 } from './vec3';
+import { heightAt, type Terrain } from './terrain';
+import { distVec3, dotVec3, lerpVec3, subVec3, type Vec3 } from './vec3';
 
 export interface SweptHitResult {
   readonly hit: boolean;
@@ -8,6 +9,11 @@ export interface SweptHitResult {
   readonly point: Vec3;
   /** Minimum distance between the two objects during the step. */
   readonly minDist: number;
+}
+
+export interface TerrainHitResult {
+  readonly hit: boolean;
+  readonly point: Vec3;
 }
 
 /**
@@ -49,4 +55,32 @@ export function sweptSphereHit(
     point,
     minDist: Math.sqrt(minDistSq),
   };
+}
+
+/**
+ * Swept segment-vs-terrain heightmap collision test so fast interceptors
+ * detonate on impact instead of phasing through mountains or hills.
+ */
+export function segmentHitsTerrain(
+  terrain: Terrain,
+  p0: Vec3,
+  p1: Vec3,
+  clearance = 0.25,
+): TerrainHitResult {
+  const len = distVec3(p0, p1);
+  const steps = Math.max(2, Math.ceil(len * 2.5));
+
+  for (let i = 1; i <= steps; i++) {
+    const t = i / steps;
+    const p = lerpVec3(p0, p1, t);
+    if (p.x < 0 || p.x >= terrain.width || p.z < 0 || p.z >= terrain.depth) {
+      continue;
+    }
+    const groundY = heightAt(terrain, p.x, p.z);
+    if (p.y <= groundY + clearance) {
+      return { hit: true, point: { x: p.x, y: Math.max(p.y, groundY + 0.3), z: p.z } };
+    }
+  }
+
+  return { hit: false, point: p1 };
 }

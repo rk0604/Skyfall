@@ -22,23 +22,26 @@ import {
 describe('6B data-driven variants', () => {
   it('defines all radar, threat, and interceptor variants as data entries', () => {
     expect(RADAR_CATALOG.map((r) => r.id)).toEqual(['search', 'fire-control', 'mobile']);
-    expect(THREAT_CATALOG.map((t) => t.id)).toEqual(['ballistic', 'cruise', 'hypersonic', 'decoy']);
+    expect(THREAT_CATALOG.map((t) => t.id)).toEqual([
+      'ballistic',
+      'cruise',
+      'hypersonic',
+      'evasive',
+      'decoy',
+    ]);
     expect(INTERCEPTOR_CATALOG.map((i) => i.id)).toEqual(['short', 'long', 'high']);
   });
 
-  it('allows picking one radar (replacing previous radar and refunding cost)', () => {
+  it('allows placing multiple radars within budget (e.g. two Fire Control radars)', () => {
     const t = generateTerrain();
     const w = createWorld(t);
 
-    const r1 = placeUnit(w, 'radar', 80, 120, 'search');
+    const r1 = placeUnit(w, 'radar', 70, 125, 'fire-control', -0.4);
+    const r2 = placeUnit(w, 'radar', 122, 125, 'fire-control', 0.4);
     expect(r1).not.toBeNull();
-    expect(w.budget).toBe(CONFIG.economy.startingBudget - getRadarDef('search').cost);
-
-    // Placing a second radar replaces the first and refunds search cost.
-    const r2 = placeUnit(w, 'radar', 110, 120, 'mobile');
     expect(r2).not.toBeNull();
-    expect(w.units.filter((u) => u.type === 'radar').length).toBe(1);
-    expect(w.budget).toBe(CONFIG.economy.startingBudget - getRadarDef('mobile').cost);
+    expect(w.units.filter((u) => u.type === 'radar').length).toBe(2);
+    expect(w.budget).toBe(CONFIG.economy.startingBudget - getRadarDef('fire-control').cost * 2);
   });
 
   it('enforces Fire Control narrow sector FOV', () => {
