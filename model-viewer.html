@@ -1,0 +1,186 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Skyfall — Voxel Model Viewer</title>
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        width: 100%;
+        height: 100%;
+        overflow: hidden;
+        background: #1a232e;
+        color: #e6edf3;
+        font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      }
+      #canvas-host {
+        position: fixed;
+        inset: 0;
+      }
+      #hud {
+        position: fixed;
+        top: 14px;
+        left: 14px;
+        width: 280px;
+        background: rgba(15, 23, 34, 0.88);
+        backdrop-filter: blur(8px);
+        border: 1px solid rgba(148, 163, 184, 0.25);
+        border-radius: 10px;
+        padding: 14px 16px;
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+        box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
+        z-index: 10;
+      }
+      #hud h1 {
+        margin: 0;
+        font-size: 14px;
+        font-weight: 700;
+        letter-spacing: 0.04em;
+        text-transform: uppercase;
+        color: #93c5fd;
+      }
+      .row {
+        display: flex;
+        flex-direction: column;
+        gap: 5px;
+      }
+      .row label {
+        font-size: 12px;
+        color: #cbd5e1;
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+      }
+      select {
+        width: 100%;
+        padding: 6px 8px;
+        border-radius: 6px;
+        border: 1px solid rgba(148, 163, 184, 0.35);
+        background: #0f172a;
+        color: #f8fafc;
+        font-size: 13px;
+      }
+      input[type='range'] {
+        width: 100%;
+        accent-color: #38bdf8;
+      }
+      .toggles {
+        display: flex;
+        gap: 14px;
+        font-size: 12px;
+      }
+      .toggles label {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        cursor: pointer;
+        user-select: none;
+      }
+      .view-buttons {
+        display: grid;
+        grid-template-columns: repeat(2, 1fr);
+        gap: 6px;
+      }
+      button {
+        padding: 6px 8px;
+        border-radius: 6px;
+        border: 1px solid rgba(148, 163, 184, 0.3);
+        background: #1e293b;
+        color: #e2e8f0;
+        font-size: 12px;
+        cursor: pointer;
+        transition: background 0.15s ease;
+      }
+      button:hover {
+        background: #334155;
+      }
+      button.active {
+        background: #0284c7;
+        border-color: #38bdf8;
+        color: #ffffff;
+      }
+      #stats {
+        padding-top: 8px;
+        border-top: 1px solid rgba(148, 163, 184, 0.2);
+        font-size: 12px;
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+        color: #cbd5e1;
+      }
+      .stat-line {
+        display: flex;
+        justify-content: space-between;
+      }
+      .tri-ok {
+        color: #4ade80;
+        font-weight: 600;
+      }
+      .tri-over {
+        color: #f87171;
+        font-weight: 700;
+      }
+      #controls-container {
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="canvas-host"></div>
+    <aside id="hud">
+      <h1>Skyfall Model Viewer</h1>
+
+      <div class="row">
+        <label for="model-select">Model</label>
+        <select id="model-select"></select>
+      </div>
+
+      <div id="controls-container"></div>
+
+      <div class="toggles">
+        <label><input type="checkbox" id="toggle-grid" checked /> Grid (1 m)</label>
+        <label><input type="checkbox" id="toggle-wireframe" /> Wireframe</label>
+      </div>
+      <div class="toggles">
+        <label><input type="checkbox" id="toggle-turntable" /> Banking Turntable</label>
+      </div>
+
+      <div class="row">
+        <label>Camera Views</label>
+        <div class="view-buttons">
+          <button type="button" data-view="front">Front</button>
+          <button type="button" data-view="side">Side</button>
+          <button type="button" data-view="top">Top</button>
+          <button type="button" data-view="underside">Underside</button>
+          <button type="button" data-view="threequarter" class="active" style="grid-column: span 2;">3/4 View</button>
+        </div>
+      </div>
+
+      <div id="stats">
+        <div class="stat-line">
+          <span>Triangles</span>
+          <span id="tri-count" class="tri-ok">0 / 5,000</span>
+        </div>
+        <div class="stat-line">
+          <span>Scale</span>
+          <span>1 voxel = 0.2 m</span>
+        </div>
+        <div class="stat-line">
+          <span>Dimensions (W×H×L)</span>
+          <span id="dim-readout">—</span>
+        </div>
+      </div>
+    </aside>
+    <script type="module" src="/src/models/s400/viewer.ts"></script>
+  </body>
+</html>
