@@ -161,14 +161,14 @@ describe('7D airport, civilian & Rafale flights, power plant, scoring & S-400 hi
     const t = generateTerrain();
     const w = createWorld(t);
     const s = t.width / 1000;
-    placeUnit(w, 'radar', 306 * s, 686 * s, 'search');
-    placeUnit(w, 'radar', 562 * s, 518 * s, 'mobile');
-    placeUnit(w, 'radar', 674 * s, 720 * s, 'fire-control', 0.35);
-    placeUnit(w, 'launcher', 382 * s, 778 * s, 'short');
-    placeUnit(w, 'launcher', 618 * s, 778 * s, 'short');
-    placeUnit(w, 'launcher', 430 * s, 742 * s, 'long');
-    placeUnit(w, 'launcher', 576 * s, 742 * s, 'long');
-    placeUnit(w, 'launcher', 500 * s, 714 * s, 'high');
+    placeUnit(w, 'radar', 385 * s, 760 * s, 'search');
+    placeUnit(w, 'radar', 500 * s, 720 * s, 'search');
+    placeUnit(w, 'radar', 615 * s, 760 * s, 'search');
+    placeUnit(w, 'launcher', 435 * s, 825 * s, 'short');
+    placeUnit(w, 'launcher', 565 * s, 825 * s, 'short');
+    placeUnit(w, 'launcher', 455 * s, 765 * s, 'long');
+    placeUnit(w, 'launcher', 545 * s, 765 * s, 'long');
+    placeUnit(w, 'launcher', 500 * s, 775 * s, 'high');
     w.autoFire = true;
     startWave(w);
 

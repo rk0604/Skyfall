@@ -39,15 +39,15 @@ describe('game flow, win/lose, and auto-fire', () => {
     const world = createWorld(terrain);
     const s = terrain.width / 1000;
 
-    // Place radars across mountain/jungle/coast + layered launchers within $3,200 budget.
-    expect(placeUnit(world, 'radar', 306 * s, 686 * s, 'search')).not.toBeNull();
-    expect(placeUnit(world, 'radar', 562 * s, 548 * s, 'mobile')).not.toBeNull();
-    expect(placeUnit(world, 'radar', 674 * s, 686 * s, 'fire-control', 0.35)).not.toBeNull();
-    expect(placeUnit(world, 'launcher', 382 * s, 778 * s, 'short')).not.toBeNull();
-    expect(placeUnit(world, 'launcher', 618 * s, 778 * s, 'short')).not.toBeNull();
-    expect(placeUnit(world, 'launcher', 430 * s, 742 * s, 'long')).not.toBeNull();
-    expect(placeUnit(world, 'launcher', 576 * s, 742 * s, 'long')).not.toBeNull();
-    expect(placeUnit(world, 'launcher', 500 * s, 714 * s, 'high')).not.toBeNull();
+    // Place layered radars & launchers around the city & approaches within $3,200 budget (-30% range).
+    expect(placeUnit(world, 'radar', 385 * s, 760 * s, 'search')).not.toBeNull();
+    expect(placeUnit(world, 'radar', 500 * s, 720 * s, 'search')).not.toBeNull();
+    expect(placeUnit(world, 'radar', 615 * s, 760 * s, 'search')).not.toBeNull();
+    expect(placeUnit(world, 'launcher', 435 * s, 825 * s, 'short')).not.toBeNull();
+    expect(placeUnit(world, 'launcher', 565 * s, 825 * s, 'short')).not.toBeNull();
+    expect(placeUnit(world, 'launcher', 455 * s, 765 * s, 'long')).not.toBeNull();
+    expect(placeUnit(world, 'launcher', 545 * s, 765 * s, 'long')).not.toBeNull();
+    expect(placeUnit(world, 'launcher', 500 * s, 775 * s, 'high')).not.toBeNull();
 
     world.autoFire = true;
     startWave(world);

@@ -47,16 +47,25 @@ export function buildScene(terrain: Terrain, terrainChunks: TerrainChunkGroup): 
   let activeRiverWater = buildRiverWaterMesh(terrain);
   scene.add(activeChunks.group, activeEnvProps.group, activeRiverWater.mesh);
 
-  // Vast surrounding ocean plane matching seaLevel so the theatre blends seamlessly.
-  const oceanSpan = Math.max(9000, terrain.width * 9);
-  const ground = new THREE.Mesh(
-    new THREE.PlaneGeometry(oceanSpan, oceanSpan),
-    new THREE.MeshLambertMaterial({ color: 0x0369a1 }),
-  );
-  ground.rotation.x = -Math.PI / 2;
-  ground.position.set(cx, CONFIG.terrain.seaLevel - 0.15, cz);
-  ground.receiveShadow = false;
-  scene.add(ground);
+  // Surrounding horizon ocean built as 4 non-overlapping border planes framing [0, width] x [0, depth].
+  // Because nothing sits underneath the terrain chunks, depth-buffer Z-fighting along the coastline is impossible!
+  const oceanPad = Math.max(4500, terrain.width * 4.5);
+  const oceanMat = new THREE.MeshLambertMaterial({ color: 0x0369a1 });
+  const seaY = CONFIG.terrain.seaLevel;
+  const totalSpanX = terrain.width + oceanPad * 2;
+  const addOceanStrip = (w: number, d: number, px: number, pz: number) => {
+    const m = new THREE.Mesh(new THREE.PlaneGeometry(w, d), oceanMat);
+    m.rotation.x = -Math.PI / 2;
+    m.position.set(px, seaY, pz);
+    m.receiveShadow = false;
+    scene.add(m);
+  };
+  // North & South outer bands (spanning full width + side wings)
+  addOceanStrip(totalSpanX, oceanPad, cx, -oceanPad * 0.5);
+  addOceanStrip(totalSpanX, oceanPad, cx, terrain.depth + oceanPad * 0.5);
+  // West & East outer bands (spanning [0, depth] cleanly flush with map edge)
+  addOceanStrip(oceanPad, terrain.depth, -oceanPad * 0.5, cz);
+  addOceanStrip(oceanPad, terrain.depth, terrain.width + oceanPad * 0.5, cz);
 
   const city = buildCityModel();
   city.position.set(CONFIG.city.x, CONFIG.terrain.cityGroundHeight, CONFIG.city.z);

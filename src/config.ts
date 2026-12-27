@@ -24,10 +24,10 @@ export const CONFIG = {
     baseNoiseScale: 0.0023,
     minHeight: 4,
     maxHeight: 236,
-    /** Sea surface height in meters (river bed carves down to 4 m, river surface sits at ~8.2 m). */
+    /** Sea surface height in meters (river bed carves down to 4 m, river surface sits at ~8.6 m). */
     seaLevel: 8,
     riverBedHeight: 4,
-    riverWaterY: 8.2,
+    riverWaterY: 8.6,
     /** Biome boundaries along world X (meters). */
     mountainMaxX: 1640,
     jungleMaxX: 2740,
@@ -313,7 +313,7 @@ export const CONFIG = {
     cityNoBuildPadding: 36,
   },
 
-  /** Data-driven radar variants (rescaled for 4000x4000 m theatre). */
+  /** Data-driven radar variants (rescaled for 4000x4000 m theatre, -30% range). */
   radars: {
     search: {
       name: 'Long-Range Search',
@@ -321,7 +321,7 @@ export const CONFIG = {
       description: 'Wide 360° regional sweep; slower position updates.',
       modelId: 'radar-search',
       cost: 220,
-      range: 1120,
+      range: 785,
       dishHeight: 36,
       fovDeg: 360,
       scanIntervalSec: 0.42,
@@ -336,7 +336,7 @@ export const CONFIG = {
       description: 'Narrow 105° beam (press X to aim); pinpoint tracking & 2.2× faster decoy/dodge ID.',
       modelId: 'radar-fire-control',
       cost: 200,
-      range: 1080,
+      range: 755,
       dishHeight: 42,
       fovDeg: 105,
       scanIntervalSec: 0.05,
@@ -351,7 +351,7 @@ export const CONFIG = {
       description: 'Compact, affordable 360° gap-filler radar; fits easily into jungle clearings.',
       modelId: 'radar-mobile',
       cost: 120,
-      range: 760,
+      range: 530,
       dishHeight: 28,
       fovDeg: 360,
       scanIntervalSec: 0.22,
@@ -486,7 +486,7 @@ export const CONFIG = {
     },
   },
 
-  /** Data-driven interceptor / launcher variants (rescaled for 4000x4000 m). */
+  /** Data-driven interceptor / launcher variants (rescaled for 4000x4000 m, -30% range). */
   interceptorVariants: {
     short: {
       name: 'Short-Range (Iron Dome)',
@@ -497,7 +497,7 @@ export const CONFIG = {
       launcherModelId: 'launcher-short',
       cost: 130,
       ammoPerLauncher: 5,
-      range: 760,
+      range: 530,
       maxAltitude: 170,
       speed: 400,
       turnRateRad: 6.4,
@@ -512,13 +512,13 @@ export const CONFIG = {
     long: {
       name: 'Long-Range (S-400 / Patriot)',
       shortName: 'Long',
-      description: 'Regional S-400/Patriot battery with 1120 m reach and 240 m mid-altitude ceiling.',
+      description: 'Regional S-400/Patriot battery with 785 m reach and 240 m mid-altitude ceiling.',
       hotkey: '2',
       modelId: 'ic-long',
       launcherModelId: 'launcher-long',
       cost: 220,
       ammoPerLauncher: 4,
-      range: 1120,
+      range: 785,
       maxAltitude: 240,
       speed: 500,
       turnRateRad: 5.0,
@@ -539,7 +539,7 @@ export const CONFIG = {
       launcherModelId: 'launcher-high',
       cost: 270,
       ammoPerLauncher: 3,
-      range: 1420,
+      range: 995,
       maxAltitude: 340,
       speed: 620,
       turnRateRad: 4.2,
@@ -556,7 +556,7 @@ export const CONFIG = {
   /** Legacy defaults pointing to standard variants for helper compatibility. */
   radar: {
     cost: 220,
-    range: 1120,
+    range: 785,
     dishHeight: 36,
     modelScale: 8.5,
     spinSpeed: 1.4,
@@ -564,7 +564,7 @@ export const CONFIG = {
 
   launcher: {
     cost: 220,
-    range: 1120,
+    range: 785,
     ammoPerLauncher: 4,
     modelScale: 9.0,
   },

@@ -176,9 +176,13 @@ function boxDistance(x: number, z: number, cx: number, cz: number, hw: number, h
 export function coastlineX(z: number, cfg: TerrainConfig = CONFIG.terrain): number {
   const s = cfg.width / 1000;
   const zn = z / s;
-  const curve = (Math.sin(zn * 0.0072 + 0.4) * 35 + Math.cos(zn * 0.0158) * 14) * s;
-  const southPeninsula = smoothstep(cfg.depth * 0.68, cfg.depth * 0.92, z) * 145 * s;
-  return cfg.jungleMaxX + 56 * s + curve + southPeninsula;
+  const curve =
+    (Math.sin(zn * 0.0068 + 0.4) * 38 +
+      Math.cos(zn * 0.0145 + 1.1) * 18 +
+      Math.sin(zn * 0.029 - 0.7) * 7) *
+    s;
+  const southPeninsula = smoothstep(cfg.depth * 0.64, cfg.depth * 0.94, z) * 140 * s;
+  return cfg.jungleMaxX + 54 * s + curve + southPeninsula;
 }
 
 /** Build deterministic seeded mountain range, passes, asymmetric massifs, and river centerline. */
@@ -212,18 +216,21 @@ function buildSeededFeatures(seed: number, cfg: TerrainConfig): SeededFeatures {
     });
   }
 
-  // Build river centerline flowing from western mountain headwaters through central valley to sea.
-  // Stays safely north of City/Airport/Power-Plant pads.
-  const headX = (122 + rand() * 78) * s;
-  const headZ = Math.max(185 * s, ridgeCrestZ(headX) - 18 * s + (rand() - 0.5) * 32 * s);
-  const endZ = (595 + rand() * 90) * s;
-  const endX = coastlineX(endZ, cfg) + 34 * s;
+  // Build naturally meandering river centerline flowing from western mountain headwaters to sea.
+  // Uses 7 seeded control points with alternating lateral bends so it never looks like a straight canal.
+  const headX = (118 + rand() * 74) * s;
+  const headZ = Math.max(180 * s, ridgeCrestZ(headX) - 16 * s + (rand() - 0.5) * 30 * s);
+  const endZ = (580 + rand() * 95) * s;
+  const endX = coastlineX(endZ, cfg) + 28 * s;
+  const bendDir = rand() > 0.5 ? 1 : -1;
 
   const ctrl: [number, number][] = [
     [headX, headZ],
-    [(235 + rand() * 85) * s, (395 + rand() * 75) * s],
-    [(400 + rand() * 95) * s, (535 + rand() * 70) * s],
-    [(575 + rand() * 85) * s, (595 + rand() * 75) * s],
+    [(195 + rand() * 55) * s, (315 + rand() * 45 + bendDir * 24) * s],
+    [(305 + rand() * 65) * s, (455 + rand() * 50 - bendDir * 32) * s],
+    [(420 + rand() * 65) * s, (490 + rand() * 55 + bendDir * 36) * s],
+    [(535 + rand() * 65) * s, (595 + rand() * 45 - bendDir * 28) * s],
+    [(655 + rand() * 55) * s, (565 + rand() * 60 + bendDir * 20) * s],
     [endX, endZ],
   ];
 
@@ -510,22 +517,35 @@ function sampleWorld(
     h = edgeH + (h - edgeH) * bankT;
   }
 
-  // 7. Guarantee flat pads for City, Airport, and Power Plant on EVERY seed!
-  const cityBlend = smoothstep(cfg.cityFlatRadius - 24 * s, cfg.cityFlatRadius + 24 * s, dcCity);
-  h = cfg.cityGroundHeight + (h - cfg.cityGroundHeight) * cityBlend;
-
+  // 7. Guarantee flat pads for City, Airport, and Power Plant on EVERY seed, with organic outer transitions.
   const ap = flatPads.airport;
-  const dAirport = boxDistance(x, z, ap.x, ap.z, ap.halfW, ap.halfD);
-  if (dAirport < ap.blend) {
-    const apBlend = smoothstep(0, ap.blend, dAirport);
-    h = ap.groundHeight + (h - ap.groundHeight) * apBlend;
-  }
-
   const pp = flatPads.powerPlant;
+  const dAirport = boxDistance(x, z, ap.x, ap.z, ap.halfW, ap.halfD);
   const dPower = boxDistance(x, z, pp.x, pp.z, pp.halfW, pp.halfD);
-  if (dPower < pp.blend) {
-    const ppBlend = smoothstep(0, pp.blend, dPower);
-    h = pp.groundHeight + (h - pp.groundHeight) * ppBlend;
+  const nearCityPad = dcCity < cfg.cityFlatRadius + 82 * s;
+  const nearApPad = dAirport < ap.blend * 1.8;
+  const nearPpPad = dPower < pp.blend * 1.8;
+
+  if (nearCityPad || nearApPad || nearPpPad) {
+    const padJitter = (valueNoise((x / s) * 0.018, (z / s) * 0.018, seed + 83) - 0.5) * 44 * s;
+    if (nearCityPad) {
+      const cityBlend = smoothstep(cfg.cityFlatRadius - 12 * s, cfg.cityFlatRadius + 58 * s + padJitter, dcCity);
+      h = cfg.cityGroundHeight + (h - cfg.cityGroundHeight) * cityBlend;
+    }
+    if (nearApPad) {
+      const apBlendRange = ap.blend * 1.45 + Math.max(0, padJitter * 0.6);
+      if (dAirport < apBlendRange) {
+        const apBlend = smoothstep(0, apBlendRange, dAirport);
+        h = ap.groundHeight + (h - ap.groundHeight) * apBlend;
+      }
+    }
+    if (nearPpPad) {
+      const ppBlendRange = pp.blend * 1.45 + Math.max(0, padJitter * 0.6);
+      if (dPower < ppBlendRange) {
+        const ppBlend = smoothstep(0, ppBlendRange, dPower);
+        h = pp.groundHeight + (h - pp.groundHeight) * ppBlend;
+      }
+    }
   }
 
   // Quantize to vertical voxel steps so cubes stay crisp & greedy-mesh cleanly.
@@ -555,42 +575,81 @@ function sampleWorld(
     return sampleOut;
   }
 
-  // Beach sand strip bordering the eastern ocean.
-  if (distToShore < 60 * s && finalH <= cfg.seaLevel + 16) {
-    sampleOut.height = finalH;
-    sampleOut.biome = BIOME.BEACH;
-    return sampleOut;
-  }
-
-  // Central Jungle zone (open corridor kept clear immediately along the riverbanks).
-  const jungleEastEdge = shoreX - 54 * s;
-  const inJungleBand =
-    x >= jungleWestEdge &&
-    x < jungleEastEdge &&
-    z >= 62 * s &&
-    z <= 715 * s &&
-    dcCity > cfg.cityFlatRadius + 18 * s &&
-    dAirport > ap.blend &&
-    dPower > pp.blend;
-
-  if (inJungleBand) {
-    if (rq.dist <= rq.halfWidth + 14 * s) {
+  // Beach sand strip bordering the eastern ocean (organic noise-modulated dune edge).
+  if (distToShore < 85 * s && finalH <= cfg.seaLevel + 16) {
+    const beachNoise = (fbm((x / s) * 0.022, (z / s) * 0.022, seed + 59) - 0.5) * 26 * s;
+    if (distToShore < 56 * s + beachNoise) {
       sampleOut.height = finalH;
-      sampleOut.biome = BIOME.JUNGLE_CLEARING;
+      sampleOut.biome = BIOME.BEACH;
       return sampleOut;
     }
-    const clearingNoiseScale = 0.026 / s;
-    for (const c of cfg.jungleClearings) {
-      const wobble = (valueNoise(x * clearingNoiseScale, z * clearingNoiseScale, seed + 71) - 0.5) * 14 * s;
-      if (Math.hypot(x - c.x, z - c.z) <= c.radius + wobble) {
+  }
+
+  // Central Jungle zone with strongly domain-warped organic borders & natural FBM clearings
+  // (no geometric semi-circles and no ruler-straight north/south/east/west cutoff lines!).
+  if (
+    x >= jungleWestEdge - 110 * s &&
+    x < shoreX - 18 * s &&
+    z <= 835 * s &&
+    dcCity > cfg.cityFlatRadius + 24 * s &&
+    dAirport > ap.blend &&
+    dPower > pp.blend
+  ) {
+    const nx = x / s;
+    const nz = z / s;
+    const edgeWarpX = (fbm(nx * 0.0085, nz * 0.0085, seed + 61) - 0.5) * 145 * s;
+    const edgeWarpZ = (fbm(nx * 0.0075 + 11.4, nz * 0.0075 + 5.2, seed + 67) - 0.5) * 165 * s;
+
+    const jungleEastEdge = shoreX - 52 * s + edgeWarpX * 0.35;
+    const northEdge = 45 * s + Math.max(0, edgeWarpZ * 0.6);
+    const southEdge = 710 * s + edgeWarpZ;
+    const inJungleBand =
+      x >= jungleWestEdge + edgeWarpX &&
+      x < jungleEastEdge &&
+      z >= northEdge &&
+      z <= southEdge;
+
+    if (inJungleBand) {
+      // Organic riverbank clearing corridor with wavy treeline edge
+      const riverTreeWobble = (valueNoise(nx * 0.045, nz * 0.045, seed + 73) - 0.5) * 22 * s;
+      if (rq.dist <= rq.halfWidth + 14 * s + riverTreeWobble) {
         sampleOut.height = finalH;
         sampleOut.biome = BIOME.JUNGLE_CLEARING;
         return sampleOut;
       }
+
+      // Domain-warped organic forest density field creates natural irregular meadows & corridors.
+      const wx = nx + (fbm(nx * 0.011, nz * 0.011, seed + 71) - 0.5) * 115;
+      const wz = nz + (fbm(nx * 0.011 + 23.1, nz * 0.011 + 9.7, seed + 79) - 0.5) * 115;
+      const forestNoise = fbm(wx * 0.014, wz * 0.014, seed + 89);
+
+      // Guarantee usable glades around clearing anchor coordinates, but heavily warped so they
+      // blend organically into the FBM meadow network instead of reading as circles/semi-circles!
+      let clearingPull = 0;
+      for (const c of cfg.jungleClearings) {
+        const dx = (x - c.x) / (c.radius * 0.85);
+        const dz = (z - c.z) / (c.radius * 0.85);
+        const dSq = dx * dx + dz * dz;
+        if (dSq < 1.6) {
+          const core = Math.exp(-dSq * 1.45);
+          if (core > clearingPull) clearingPull = core;
+        }
+      }
+
+      // Combine natural FBM glade field + anchor glade pull; fade canopy gently near the outer edges.
+      const southFade = smoothstep(southEdge, southEdge - 75 * s, z);
+      const westFade = smoothstep(jungleWestEdge + edgeWarpX, jungleWestEdge + edgeWarpX + 65 * s, x);
+      const edgeFactor = Math.min(southFade, westFade);
+      const density = forestNoise * (0.55 + 0.45 * edgeFactor) - clearingPull * 0.68;
+
+      sampleOut.height = finalH;
+      if (finalH > cfg.baseHeight + 32 || density < 0.34) {
+        sampleOut.biome = BIOME.JUNGLE_CLEARING;
+      } else {
+        sampleOut.biome = BIOME.JUNGLE_CANOPY;
+      }
+      return sampleOut;
     }
-    sampleOut.height = finalH;
-    sampleOut.biome = finalH <= cfg.baseHeight + 32 ? BIOME.JUNGLE_CANOPY : BIOME.JUNGLE_CLEARING;
-    return sampleOut;
   }
 
   sampleOut.height = finalH;
@@ -637,20 +696,20 @@ export function generateTerrain(
     }
   }
 
-  // Deterministic instanced jungle trees on JUNGLE_CANOPY cells (jittered 10-cell = 40 m grid).
-  const treeStep = cellSize >= 4 ? 10 : 7;
+  // Deterministic instanced jungle trees on JUNGLE_CANOPY cells with wide organic jitter.
+  const treeStep = cellSize >= 4 ? 9 : 7;
   const treeScale = cellSize >= 4 ? 1.85 : 1.0;
   const treeTmp: number[] = [];
-  for (let cz = 3; cz < gridDepth - 3; cz += treeStep) {
-    for (let cx = 3; cx < gridWidth - 3; cx += treeStep) {
-      const ox = Math.floor(hash2(cx, cz, seed + 101) * 5) - 2;
-      const oz = Math.floor(hash2(cx, cz, seed + 102) * 5) - 2;
+  for (let cz = 4; cz < gridDepth - 4; cz += treeStep) {
+    for (let cx = 4; cx < gridWidth - 4; cx += treeStep) {
+      const ox = Math.floor(hash2(cx, cz, seed + 101) * 7) - 3;
+      const oz = Math.floor(hash2(cx, cz, seed + 102) * 7) - 3;
       const tx = cx + ox;
       const tz = cz + oz;
       if (tx < 2 || tz < 2 || tx >= gridWidth - 2 || tz >= gridDepth - 2) continue;
       const idx = tz * gridWidth + tx;
       if (biomes[idx] !== BIOME.JUNGLE_CANOPY) continue;
-      if (hash2(tx, tz, seed + 103) > 0.76) continue;
+      if (hash2(tx, tz, seed + 103) > 0.78) continue;
 
       const rH = hash2(tx, tz, seed + 104);
       const rC = hash2(tx, tz, seed + 105);
@@ -658,8 +717,8 @@ export function generateTerrain(
         (tx + 0.5) * cellSize,
         heights[idx],
         (tz + 0.5) * cellSize,
-        (14.0 + rH * 7.5) * treeScale,
-        (5.5 + rC * 3.2) * treeScale,
+        (13.0 + rH * 9.0) * treeScale,
+        (5.2 + rC * 3.8) * treeScale,
         Math.floor(hash2(tx, tz, seed + 106) * 3),
       );
     }

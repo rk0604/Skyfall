@@ -80,6 +80,9 @@ export function buildRiverWaterMesh(terrain: Terrain): RiverWaterMesh {
     uniforms,
     transparent: true,
     depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -2,
     side: THREE.FrontSide,
     vertexShader: `
       attribute float aProgress;
@@ -120,7 +123,7 @@ export function buildRiverWaterMesh(terrain: Terrain): RiverWaterMesh {
         col = mix(col, uFoamColor, clamp(foam * 0.46 + glint, 0.0, 0.72));
 
         // Feather river mouth gently into the eastern ocean surf.
-        float mouthFade = 1.0 - smoothstep(0.90, 1.0, vProgress);
+        float mouthFade = 1.0 - smoothstep(0.84, 0.99, vProgress);
         float headFade = smoothstep(0.0, 0.03, vProgress);
         float alpha = 0.88 * mouthFade * headFade;
 
