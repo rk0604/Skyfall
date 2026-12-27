@@ -1,67 +1,163 @@
 import { describe, expect, it } from 'vitest';
 import { CONFIG } from '../src/config';
-import { generateTerrain, heightAt, heightAtCell, pickTerrainRay } from '../src/sim/terrain';
+import { computeCoverageMask } from '../src/sim/coverage';
+import { hasLineOfSight } from '../src/sim/los';
+import {
+  BIOME,
+  biomeAt,
+  coastlineX,
+  generateTerrain,
+  heightAt,
+  heightAtCell,
+  isRiverAt,
+  pickTerrainRay,
+} from '../src/sim/terrain';
 import {
   buildChunkPayload,
   buildTerrainColorAoBytes,
   computeChunkSpecs,
 } from '../src/sim/terrainMesher';
+import { vec3 } from '../src/sim/vec3';
+import { canPlaceUnit, createWorld } from '../src/sim/world';
 
 const T = CONFIG.terrain;
 
-describe('terrain (1000x1000 m, 2 m blocks, typed arrays, 64 3-LOD chunks)', () => {
-  it('is deterministic and stored in flat typed arrays', () => {
-    const a = generateTerrain();
-    const b = generateTerrain();
+describe('terrain (7A/7B: 1000x1000 m, 2 m blocks, seeded ridged mountains, passes, river, flat pads)', () => {
+  it('is deterministic per seed, varies across seeds, and uses flat typed arrays', () => {
+    const a = generateTerrain(T, CONFIG.city, 1337);
+    const b = generateTerrain(T, CONFIG.city, 1337);
+    const c = generateTerrain(T, CONFIG.city, 424242);
+
     expect(a.width).toBe(1000);
     expect(a.depth).toBe(1000);
     expect(a.cellSize).toBe(2);
     expect(a.gridWidth).toBe(500);
     expect(a.gridDepth).toBe(500);
+    expect(a.seed).toBe(1337);
+    expect(c.seed).toBe(424242);
     expect(a.heights).toBeInstanceOf(Uint8Array);
     expect(a.losHeights).toBeInstanceOf(Uint8Array);
     expect(a.biomes).toBeInstanceOf(Uint8Array);
     expect(a.treeData).toBeInstanceOf(Float32Array);
     expect(a.rockData).toBeInstanceOf(Float32Array);
     expect(a.heights.length).toBe(250_000);
-    let same = true;
+
+    let sameAB = true;
+    let diffCountAC = 0;
     for (let i = 0; i < a.heights.length; i++) {
-      if (a.heights[i] !== b.heights[i]) {
-        same = false;
-        break;
-      }
+      if (a.heights[i] !== b.heights[i]) sameAB = false;
+      if (a.heights[i] !== c.heights[i]) diffCountAC++;
     }
-    expect(same).toBe(true);
+    expect(sameAB).toBe(true);
+    expect(diffCountAC).toBeGreaterThan(25_000);
   });
 
-  it('has a ridge that is taller than the valley, with passes through it', () => {
-    const t = generateTerrain();
-    const ridgeZ = T.ridge.centerZ;
-    const span = T.ridge.wobbleAmp + 16;
-    let maxRidge = 0;
-    for (let x = T.sideWallWidth; x < T.mountainMaxX; x += t.cellSize) {
-      for (let z = ridgeZ - span; z <= ridgeZ + span; z += t.cellSize) {
-        maxRidge = Math.max(maxRidge, heightAt(t, x, z));
+  it('generates seeded ridged mountains with tall peaks and navigable passes', () => {
+    for (const seed of [1337, 987654]) {
+      const t = generateTerrain(T, CONFIG.city, seed);
+      expect(t.passes.length).toBeGreaterThanOrEqual(2);
+
+      let maxRidge = 0;
+      for (let x = T.sideWallWidth; x < T.mountainMaxX; x += t.cellSize) {
+        for (let z = 140; z <= 380; z += t.cellSize) {
+          maxRidge = Math.max(maxRidge, heightAt(t, x, z));
+        }
       }
-    }
-    expect(maxRidge).toBeGreaterThanOrEqual(T.ridge.minPeak);
-    for (const pass of T.passes) {
-      let maxInPass = 0;
-      for (let z = ridgeZ - 3 * T.ridge.width; z <= ridgeZ + 3 * T.ridge.width; z += t.cellSize) {
-        maxInPass = Math.max(maxInPass, heightAt(t, pass.x, z));
+      expect(maxRidge).toBeGreaterThanOrEqual(68);
+
+      // Each carved pass cuts cleanly below the surrounding peaks.
+      for (const pass of t.passes) {
+        let maxInPass = 0;
+        for (let z = pass.z - 80; z <= pass.z + 80; z += t.cellSize) {
+          maxInPass = Math.max(maxInPass, heightAt(t, pass.x, z));
+        }
+        expect(maxInPass).toBeLessThan(maxRidge * 0.6);
       }
-      expect(maxInPass).toBeLessThan(T.ridge.minPeak / 2);
     }
   });
 
-  it('treats out-of-bounds as open ground', () => {
+  it('keeps flat ground for the city, airport, and power plant across different seeds', () => {
+    const ap = T.flatPads.airport;
+    const pp = T.flatPads.powerPlant;
+
+    for (const seed of [1337, 555123, 808080]) {
+      const t = generateTerrain(T, CONFIG.city, seed);
+
+      // City plateau
+      for (let dx = -40; dx <= 40; dx += 8) {
+        for (let dz = -40; dz <= 40; dz += 8) {
+          expect(heightAt(t, CONFIG.city.x + dx, CONFIG.city.z + dz)).toBe(T.cityGroundHeight);
+        }
+      }
+
+      // Airport rectangular flat pad
+      for (let dx = -ap.halfW + 6; dx <= ap.halfW - 6; dx += 12) {
+        for (let dz = -ap.halfD + 6; dz <= ap.halfD - 6; dz += 10) {
+          expect(heightAt(t, ap.x + dx, ap.z + dz)).toBe(ap.groundHeight);
+          expect(biomeAt(t, ap.x + dx, ap.z + dz)).toBe(BIOME.AIRPORT_PAD);
+        }
+      }
+
+      // Power plant flat pad
+      for (let dx = -pp.halfW + 6; dx <= pp.halfW - 6; dx += 10) {
+        for (let dz = -pp.halfD + 6; dz <= pp.halfD - 6; dz += 10) {
+          expect(heightAt(t, pp.x + dx, pp.z + dz)).toBe(pp.groundHeight);
+          expect(biomeAt(t, pp.x + dx, pp.z + dz)).toBe(BIOME.POWER_PAD);
+        }
+      }
+    }
+  });
+
+  it('carves a continuous river channel from the mountains to the eastern sea and blocks unit placement in it', () => {
+    const t = generateTerrain(T, CONFIG.city, 1337);
+    expect(t.river.length).toBeGreaterThan(20);
+
+    const head = t.river[0];
+    const mouth = t.river[t.river.length - 1];
+    expect(head.x).toBeLessThan(260);
+    expect(mouth.x).toBeGreaterThanOrEqual(coastlineX(mouth.z));
+
+    let riverCells = 0;
+    for (let i = 0; i < t.biomes.length; i++) {
+      if (t.biomes[i] === BIOME.RIVER) riverCells++;
+    }
+    expect(riverCells).toBeGreaterThan(1500);
+
+    // Mid-river point must be carved to riverBedHeight and reject radar placement.
+    const mid = t.river[Math.floor(t.river.length * 0.5)];
+    expect(isRiverAt(t, mid.x, mid.z)).toBe(true);
+    expect(heightAt(t, mid.x, mid.z)).toBe(T.riverBedHeight);
+
+    const world = createWorld(t);
+    const check = canPlaceUnit(world, 'radar', mid.x, mid.z, 'mobile');
+    expect(check.ok).toBe(false);
+    expect(check.reason?.toLowerCase()).toContain('river');
+  });
+
+  it('keeps coverage shading and live LOS identical over ridged mountains and river', () => {
+    const t = generateTerrain(T, CONFIG.city, 777222);
+    const radarEye = vec3(500, heightAt(t, 500, 740) + 16, 740);
+    const range = 285;
+    const alt = CONFIG.missiles.flightAltitude;
+    const mask = computeCoverageMask(t, [{ eyePos: radarEye, range }], alt);
+
+    // Sample 25 cells across the radar footprint and verify exact agreement.
+    for (let cz = 260; cz < 460; cz += 40) {
+      for (let cx = 140; cx < 340; cx += 40) {
+        const wx = (cx + 0.5) * t.cellSize;
+        const wz = (cz + 0.5) * t.cellSize;
+        const los = hasLineOfSight(t, radarEye, vec3(wx, alt, wz), range);
+        const cov = mask[cz * t.gridWidth + cx] > 0;
+        expect(cov).toBe(los);
+      }
+    }
+  });
+
+  it('treats out-of-bounds as open ground and picks 2 m cells via heightmap raymarch', () => {
     const t = generateTerrain();
     expect(heightAtCell(t, -1, 5)).toBe(0);
     expect(heightAtCell(t, 5, t.gridDepth)).toBe(0);
-  });
 
-  it('picks terrain cells accurately via heightmap raymarch on 2 m cells', () => {
-    const t = generateTerrain();
     const hit = pickTerrainRay(
       t,
       { x: CONFIG.city.x, y: 260, z: CONFIG.city.z },
@@ -78,7 +174,6 @@ describe('terrain (1000x1000 m, 2 m blocks, typed arrays, 64 3-LOD chunks)', () 
     const specs = computeChunkSpecs(t.gridWidth, t.gridDepth, CONFIG.terrain.chunkCells);
     expect(specs.length).toBe(64);
 
-    // Build a mountain ridge chunk and verify LOD triangle reduction + valid skirt geometry.
     const mountainChunkSpec = specs.find((s) => s.x0 === 64 && s.z0 === 128)!;
     const payload = buildChunkPayload(
       t.heights,
@@ -91,7 +186,6 @@ describe('terrain (1000x1000 m, 2 m blocks, typed arrays, 64 3-LOD chunks)', () 
     expect(payload.lods[1].triangleCount).toBeGreaterThan(payload.lods[2].triangleCount);
     expect(payload.lods[2].triangleCount).toBeGreaterThan(0);
 
-    // Baked color + AO/sun-shadow texture bytes have valid RGBA length and non-flat lighting.
     const rgba = buildTerrainColorAoBytes(t.heights, t.biomes, t.gridWidth, t.gridDepth, t.cellSize);
     expect(rgba.length).toBe(t.gridWidth * t.gridDepth * 4);
     let minA = 255;

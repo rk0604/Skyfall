@@ -1,7 +1,28 @@
 import type * as THREE from 'three';
 import type { CameraRig } from './render/cameraRig';
 import type { PerfOverlay } from './render/perfOverlay';
-import { placeUnit, type SimWorld } from './sim/world';
+import type { InterceptorVariantId, RadarVariantId } from './sim/catalog';
+import { placeUnit, type SimWorld, type UnitType } from './sim/world';
+
+/** Place a unit at (x, z) or the nearest valid spot if river/canopy overlaps on a random seed. */
+function placeUnitSafe(
+  world: SimWorld,
+  type: UnitType,
+  x: number,
+  z: number,
+  variantId: RadarVariantId | InterceptorVariantId,
+  facingRad = 0,
+): void {
+  if (placeUnit(world, type, x, z, variantId, facingRad)) return;
+  for (let r = 16; r <= 120; r += 16) {
+    for (let a = 0; a < 8; a++) {
+      const ang = (a / 8) * Math.PI * 2;
+      if (placeUnit(world, type, x + Math.cos(ang) * r, z + Math.sin(ang) * r, variantId, facingRad)) {
+        return;
+      }
+    }
+  }
+}
 
 export interface ZoomTierStats {
   readonly tier: 'zoomed-out' | 'mid' | 'zoomed-in';
@@ -175,14 +196,14 @@ export class BenchmarkRunner {
 
     fullRestart();
     // Fixed deterministic tri-biome layout on the 1000x1000 m map ($3,200 budget):
-    placeUnit(world, 'radar', 306, 686, 'search'); // West Mountain overlook ($220)
-    placeUnit(world, 'radar', 562, 548, 'mobile'); // Central Jungle clearing ($120)
-    placeUnit(world, 'radar', 674, 686, 'fire-control', 0.35); // East Coast bluff ($200)
-    placeUnit(world, 'launcher', 382, 778, 'short'); // ($130)
-    placeUnit(world, 'launcher', 618, 778, 'short'); // ($130)
-    placeUnit(world, 'launcher', 430, 742, 'long'); // ($220)
-    placeUnit(world, 'launcher', 576, 742, 'long'); // ($220)
-    placeUnit(world, 'launcher', 500, 714, 'high'); // ($270)
+    placeUnitSafe(world, 'radar', 306, 686, 'search'); // West Mountain overlook ($220)
+    placeUnitSafe(world, 'radar', 562, 518, 'mobile'); // Central Jungle clearing ($120)
+    placeUnitSafe(world, 'radar', 674, 720, 'fire-control', 0.35); // East Coast bluff ($200)
+    placeUnitSafe(world, 'launcher', 382, 778, 'short'); // ($130)
+    placeUnitSafe(world, 'launcher', 618, 778, 'short'); // ($130)
+    placeUnitSafe(world, 'launcher', 430, 742, 'long'); // ($220)
+    placeUnitSafe(world, 'launcher', 576, 742, 'long'); // ($220)
+    placeUnitSafe(world, 'launcher', 500, 714, 'high'); // ($270)
     world.autoFire = true;
     beginWave();
 
@@ -234,8 +255,8 @@ export class BenchmarkRunner {
 
     const cycle = () => {
       fullRestart();
-      placeUnit(world, 'radar', 520, 708, 'search');
-      placeUnit(world, 'launcher', 458, 778, 'long');
+      placeUnitSafe(world, 'radar', 520, 720, 'search');
+      placeUnitSafe(world, 'launcher', 458, 778, 'long');
       beginWave();
       syncViews();
       fullRestart();

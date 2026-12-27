@@ -113,8 +113,12 @@ export function buildTerrainColorAoBytes(
         else if (distSea < 140) hex = 0x0284c7;
         else hex = 0x0369a1;
         jMult = 0.5;
+      } else if (b === BIOME.RIVER) {
+        // Deep pebbled riverbed underneath the scrolling flat river water mesh.
+        hex = 0x165e73;
+        jMult = 0.55;
       } else if (b === BIOME.BEACH) {
-        hex = h <= 4 ? 0xf3dfa2 : 0xe9cf86;
+        hex = h <= 6 ? 0xf3dfa2 : 0xe9cf86;
         jMult = 0.7;
       } else if (b === BIOME.JUNGLE_CANOPY) {
         hex = 0x2d5a27;
@@ -123,6 +127,14 @@ export function buildTerrainColorAoBytes(
       } else if (b === BIOME.CITY) {
         hex = 0x7ca655;
         jMult = 0.45;
+      } else if (b === BIOME.AIRPORT_PAD) {
+        // Graded flat meadow/apron reserved for the airport (7D).
+        hex = 0x87a96b;
+        jMult = 0.3;
+      } else if (b === BIOME.POWER_PAD) {
+        // Graded flat utility pad reserved for the power plant (7D).
+        hex = 0x8fa368;
+        jMult = 0.3;
       } else {
         hex = mountainBandHex(h);
       }

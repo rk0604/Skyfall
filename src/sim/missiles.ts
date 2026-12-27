@@ -51,104 +51,107 @@ export interface Missile {
 }
 
 /**
- * Nine 2D waypoint routes across the 1000x1000 m tri-biome theatre
- * converging on the city at (500, 875):
- *   - Routes 0..2: Western Mountains (passes at x=140, x=306 + alpine foothills)
- *   - Routes 3..5: Central Jungle (skimming through canopy & clearings)
- *   - Routes 6..8: Eastern Beach & Sea (low sea-skimming approach over ocean)
+ * Build the 9 threat approach corridors converging on the city (500, 875),
+ * adapting the western mountain corridors (0..2) to thread the active map's
+ * seeded mountain passes cleanly on any seed!
  */
-const ROUTE_WAYPOINTS_2D: [number, number][][] = [
-  // 0: Mountain West Pass (x=140) -> alpine west flank -> city
-  [
-    [132, -30],
-    [140, 152],
-    [140, 332],
-    [228, 528],
-    [236, 700],
-    [368, 820],
-    [500, 875],
-  ],
-  // 1: Mountain Inner Pass (x=306) -> valley corridor -> city
-  [
-    [306, -30],
-    [306, 160],
-    [306, 340],
-    [250, 506],
-    [374, 672],
-    [438, 805],
-    [500, 875],
-  ],
-  // 2: Mountain West Pass -> far western sweep -> city
-  [
-    [146, -30],
-    [140, 152],
-    [140, 332],
-    [92, 542],
-    [215, 778],
-    [375, 854],
-    [500, 875],
-  ],
-  // 3: Jungle West Canopy -> clearing hops -> city
-  [
-    [438, -30],
-    [438, 180],
-    [465, 348],
-    [424, 535],
-    [438, 708],
-    [480, 812],
-    [500, 875],
-  ],
-  // 4: Jungle Center Canopy -> deep canopy corridor -> city
-  [
-    [542, -30],
-    [548, 195],
-    [570, 390],
-    [548, 576],
-    [528, 722],
-    [514, 820],
-    [500, 875],
-  ],
-  // 5: Jungle East Edge -> canopy-to-beach border -> city
-  [
-    [638, -30],
-    [632, 208],
-    [612, 424],
-    [598, 610],
-    [562, 756],
-    [520, 834],
-    [500, 875],
-  ],
-  // 6: Sea-Skimmer Near Shore (East Ocean -> sandy beach -> city)
-  [
-    [806, -30],
-    [806, 222],
-    [792, 465],
-    [750, 660],
-    [660, 785],
-    [576, 846],
-    [500, 875],
-  ],
-  // 7: Sea-Skimmer Deep Ocean Flank -> southern bay -> city
-  [
-    [930, -30],
-    [924, 256],
-    [896, 514],
-    [820, 715],
-    [715, 832],
-    [604, 868],
-    [500, 875],
-  ],
-  // 8: Sea-to-Jungle Cut-In -> coastal bluff gap -> city
-  [
-    [860, -30],
-    [848, 215],
-    [792, 424],
-    [688, 618],
-    [612, 756],
-    [548, 834],
-    [500, 875],
-  ],
-];
+function buildWaypointsForTerrain(terrain?: Terrain): [number, number][][] {
+  const p0 = terrain?.passes[0] ?? { x: 140, z: 255 };
+  const p1 = terrain?.passes[1] ?? { x: 306, z: 255 };
+
+  return [
+    // 0: Mountain West Pass -> alpine west flank -> city
+    [
+      [p0.x - 8, -30],
+      [p0.x, Math.max(80, p0.z - 100)],
+      [p0.x, p0.z + 75],
+      [Math.min(340, p0.x + 88), 528],
+      [236, 700],
+      [368, 820],
+      [500, 875],
+    ],
+    // 1: Mountain Inner Pass -> valley corridor -> city
+    [
+      [p1.x, -30],
+      [p1.x, Math.max(85, p1.z - 95)],
+      [p1.x, p1.z + 80],
+      [Math.max(190, p1.x - 52), 506],
+      [374, 672],
+      [438, 805],
+      [500, 875],
+    ],
+    // 2: Mountain West Pass -> far western sweep -> city
+    [
+      [p0.x + 6, -30],
+      [p0.x, Math.max(80, p0.z - 100)],
+      [p0.x, p0.z + 75],
+      [96, 542],
+      [215, 778],
+      [375, 854],
+      [500, 875],
+    ],
+    // 3: Jungle West Canopy -> clearing hops -> city
+    [
+      [438, -30],
+      [438, 180],
+      [465, 348],
+      [424, 535],
+      [438, 708],
+      [480, 812],
+      [500, 875],
+    ],
+    // 4: Jungle Center Canopy -> deep canopy corridor -> city
+    [
+      [542, -30],
+      [548, 195],
+      [570, 390],
+      [548, 576],
+      [528, 722],
+      [514, 820],
+      [500, 875],
+    ],
+    // 5: Jungle East Edge -> canopy-to-beach border -> city
+    [
+      [638, -30],
+      [632, 208],
+      [612, 424],
+      [598, 610],
+      [562, 756],
+      [520, 834],
+      [500, 875],
+    ],
+    // 6: Sea-Skimmer Near Shore (East Ocean -> sandy beach -> city)
+    [
+      [806, -30],
+      [806, 222],
+      [792, 465],
+      [750, 660],
+      [660, 785],
+      [576, 846],
+      [500, 875],
+    ],
+    // 7: Sea-Skimmer Deep Ocean Flank -> southern bay -> city
+    [
+      [930, -30],
+      [924, 256],
+      [896, 514],
+      [820, 715],
+      [715, 832],
+      [604, 868],
+      [500, 875],
+    ],
+    // 8: Sea-to-Jungle Cut-In -> coastal bluff gap -> city
+    [
+      [860, -30],
+      [848, 215],
+      [792, 424],
+      [688, 618],
+      [612, 756],
+      [548, 834],
+      [500, 875],
+    ],
+  ];
+}
 
 /** 12-threat wave mix spanning all 5 threat types across Mountains, Jungle, and Beach/Sea. */
 const WAVE_THREAT_MIX: ThreatVariantId[] = [
@@ -181,13 +184,14 @@ function catmullRom(p0: number, p1: number, p2: number, p3: number, t: number): 
 function maxObstacleNear(terrain: Terrain, wx: number, wz: number): number {
   const cx = Math.floor(wx / terrain.cellSize);
   const cz = Math.floor(wz / terrain.cellSize);
-  return Math.max(
-    losHeightAtCell(terrain, cx, cz),
-    losHeightAtCell(terrain, cx + 1, cz),
-    losHeightAtCell(terrain, cx - 1, cz),
-    losHeightAtCell(terrain, cx, cz + 1),
-    losHeightAtCell(terrain, cx, cz - 1),
-  );
+  let top = 0;
+  for (let dz = -2; dz <= 2; dz++) {
+    for (let dx = -2; dx <= 2; dx++) {
+      const h = losHeightAtCell(terrain, cx + dx, cz + dz);
+      if (h > top) top = h;
+    }
+  }
+  return top;
 }
 
 /** Build a smooth, arc-length indexed 3D route driven purely by `ThreatDef` data. */
@@ -261,10 +265,10 @@ export function buildRoute(
       y = y + (targetY - y) * k * k;
     }
 
-    // Terrain + jungle canopy clearance so missiles skim cleanly above treetops.
+    // Terrain + jungle canopy clearance so missiles skim cleanly above treetops & ridged cliffs.
     if (terrain && dCity >= city.hitRadius && x >= 0 && x < terrain.width && z >= 0 && z < terrain.depth) {
       const topObs = maxObstacleNear(terrain, x, z);
-      const minClearY = topObs + 6.5;
+      const minClearY = topObs + 7.5;
       if (y < minClearY) y = minClearY;
     }
 
@@ -279,7 +283,7 @@ export function buildRoute(
       const avgY = (points[i - 1].y + p.y * 2 + points[i + 1].y) * 0.25;
       if (terrain && p.x >= 0 && p.x < terrain.width && p.z >= 0 && p.z < terrain.depth) {
         const topObs = maxObstacleNear(terrain, p.x, p.z);
-        p.y = Math.max(avgY, topObs + 5.8);
+        p.y = Math.max(avgY, topObs + 7.0);
       } else {
         p.y = avgY;
       }
@@ -334,8 +338,9 @@ export function sampleRoute(route: MissileRoute, distance: number): { pos: Vec3;
 export function createWave(terrain?: Terrain): Missile[] {
   const rand = mulberry32(CONFIG.missiles.spawnSeed);
   const count = CONFIG.missiles.count;
+  const routes2D = buildWaypointsForTerrain(terrain);
 
-  const routeOrder = Array.from({ length: ROUTE_WAYPOINTS_2D.length }, (_, i) => i);
+  const routeOrder = Array.from({ length: routes2D.length }, (_, i) => i);
   for (let i = routeOrder.length - 1; i > 0; i--) {
     const j = Math.floor(rand() * (i + 1));
     [routeOrder[i], routeOrder[j]] = [routeOrder[j], routeOrder[i]];
@@ -355,7 +360,7 @@ export function createWave(terrain?: Terrain): Missile[] {
     const threatId = threatOrder[i];
     const def = getThreatDef(threatId);
     const phaseOffset = rand() * Math.PI * 2;
-    const route = buildRoute(ROUTE_WAYPOINTS_2D[routeIndex], def, phaseOffset, terrain);
+    const route = buildRoute(routes2D[routeIndex], def, phaseOffset, terrain);
     const start = sampleRoute(route, 0);
 
     missiles.push({

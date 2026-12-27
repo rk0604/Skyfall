@@ -71,6 +71,27 @@ body {
   color: #e2e8f0;
 }
 
+.seed-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 7px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.seed-label {
+  font-size: 11px;
+  color: #cbd5e1;
+  font-variant-numeric: tabular-nums;
+}
+
+.seed-label strong {
+  color: #7dd3fc;
+  margin-left: 3px;
+}
+
 .side-section {
   display: flex;
   flex-direction: column;

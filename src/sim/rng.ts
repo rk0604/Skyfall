@@ -32,6 +32,45 @@ export function fbm(x: number, z: number, seed: number): number {
   return (valueNoise(x, z, seed) * 2 + valueNoise(x * 2.03, z * 2.03, seed + 17)) / 3;
 }
 
+/** Multi-octave fBm in [0, 1). */
+export function fbmOctaves(x: number, z: number, seed: number, octaves = 4): number {
+  let sum = 0;
+  let amp = 0.5;
+  let norm = 0;
+  let freq = 1;
+  for (let i = 0; i < octaves; i++) {
+    sum += valueNoise(x * freq, z * freq, seed + i * 31) * amp;
+    norm += amp;
+    freq *= 2.04;
+    amp *= 0.5;
+  }
+  return sum / norm;
+}
+
+/**
+ * Ridged multifractal noise in [0, 1] creating sharp alpine crests, spurs, and
+ * saddles rather than rounded domes.
+ */
+export function ridgedFbm(x: number, z: number, seed: number, octaves = 4): number {
+  let sum = 0;
+  let amp = 0.55;
+  let norm = 0;
+  let freq = 1;
+  let weight = 1;
+
+  for (let i = 0; i < octaves; i++) {
+    const v = valueNoise(x * freq, z * freq, seed + i * 47);
+    let signal = 1 - Math.abs(v * 2 - 1);
+    signal = signal * signal * weight;
+    weight = Math.min(1, Math.max(0.25, signal * 1.9));
+    sum += signal * amp;
+    norm += amp;
+    freq *= 2.07;
+    amp *= 0.48;
+  }
+  return Math.min(1, Math.max(0, sum / norm));
+}
+
 /** Mulberry32 seeded PRNG, returns a function producing [0, 1). */
 export function mulberry32(seed: number): () => number {
   let a = seed >>> 0;

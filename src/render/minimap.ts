@@ -1,5 +1,5 @@
 import { CONFIG } from '../config';
-import type { Terrain } from '../sim/terrain';
+import { BIOME, type Terrain } from '../sim/terrain';
 import type { SimWorld } from '../sim/world';
 import type { CameraRig } from './cameraRig';
 
@@ -75,6 +75,13 @@ export class MinimapView {
 
     for (let i = 0; i < total; i++) {
       const o = i * 4;
+      if (terrain.biomes[i] === BIOME.RIVER) {
+        dst[o] = 56;
+        dst[o + 1] = 189;
+        dst[o + 2] = 248;
+        dst[o + 3] = 255;
+        continue;
+      }
       // Modulate RGB gently by baked AO/sun-shadow alpha so mountains read clearly on minimap.
       const light = 0.35 + 0.65 * (colorRgba[o + 3] / 255);
       dst[o] = Math.min(255, Math.round(colorRgba[o] * light));

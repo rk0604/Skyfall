@@ -32,6 +32,7 @@ import {
   fireInterceptor,
   placeUnit,
   removeUnitById,
+  replaceWorldTerrain,
   resetToSetup,
   returnToSetupKeepLayout,
   startWave,
@@ -107,13 +108,18 @@ async function bootstrap(): Promise<void> {
   // Yield one paint frame so the loading bar renders immediately.
   await new Promise((r) => requestAnimationFrame(r));
 
-  const terrain = generateTerrain();
-  const terrainChunks = await buildTerrainChunksAsync(terrain, (frac, msg) => {
+  const seedParam = params.get('seed');
+  const parsedSeed = seedParam !== null ? Number.parseInt(seedParam, 10) : NaN;
+  const initialSeed = Number.isFinite(parsedSeed) && parsedSeed >= 0 ? parsedSeed : CONFIG.terrain.seed;
+
+  let terrain = generateTerrain(CONFIG.terrain, CONFIG.city, initialSeed);
+  const initialChunks = await buildTerrainChunksAsync(terrain, (frac, msg) => {
     setLoadingProgress(frac, msg);
   });
 
   const world = createWorld(terrain);
-  const { scene, envProps } = buildScene(terrain, terrainChunks);
+  const builtScene = buildScene(terrain, initialChunks);
+  const { scene } = builtScene;
   const missileView = new MissileView();
   const unitView = new UnitView();
   const unitIconView = new UnitIconView();
@@ -137,9 +143,10 @@ async function bootstrap(): Promise<void> {
   let hoverPoint: { x: number; y: number; z: number } | null = null;
   let lastAlpha = 1;
   let seenExplosionId = 0;
+  let isRebuildingMap = false;
 
   // Interactive minimap with click-to-jump (uses the baked terrain color/AO bytes)
-  const colorRgba = terrainChunks.colorTexture.image.data as Uint8Array;
+  const colorRgba = builtScene.terrainChunks.colorTexture.image.data as Uint8Array;
   let minimap: MinimapView | null = null;
 
   // Async Web Worker for radar coverage texture baking (supports multiple radars)
@@ -151,10 +158,10 @@ async function bootstrap(): Promise<void> {
     });
     coverageWorker.onmessage = (e: MessageEvent<CoverageWorkerResponse>) => {
       if (e.data.requestId !== coverageReqId) return;
-      terrainChunks.updateCoverage(e.data.mask);
+      builtScene.terrainChunks.updateCoverage(e.data.mask);
       minimap?.updateCoverage(e.data.mask);
       const hasRadar = world.units.some((u) => u.type === 'radar');
-      terrainChunks.setCoverageEnabled(hasRadar);
+      builtScene.terrainChunks.setCoverageEnabled(hasRadar);
     };
   } catch {
     coverageWorker = null;
@@ -172,7 +179,7 @@ async function bootstrap(): Promise<void> {
 
     coverageReqId++;
     if (radars.length === 0) {
-      terrainChunks.setCoverageEnabled(false);
+      builtScene.terrainChunks.setCoverageEnabled(false);
       minimap?.updateCoverage(null);
       return;
     }
@@ -193,9 +200,9 @@ async function bootstrap(): Promise<void> {
       });
     } else {
       const mask = computeCoverageMask(terrain, radars, CONFIG.missiles.flightAltitude);
-      terrainChunks.updateCoverage(mask);
+      builtScene.terrainChunks.updateCoverage(mask);
       minimap?.updateCoverage(mask);
-      terrainChunks.setCoverageEnabled(true);
+      builtScene.terrainChunks.setCoverageEnabled(true);
     }
   }
 
@@ -364,6 +371,11 @@ async function bootstrap(): Promise<void> {
       <span class="time-pill" id="hud-time">SETUP</span>
     </div>
 
+    <div class="seed-bar">
+      <span class="seed-label">Seed <strong id="hud-seed">${terrain.seed}</strong></span>
+      <button class="mini-btn" id="btn-new-map" type="button" title="Generate a new seeded map with fresh mountains, passes & river">New Map</button>
+    </div>
+
     <div class="side-section stats-section">
       <div class="stat-line">
         <span class="hud-label">City Health</span>
@@ -434,6 +446,8 @@ async function bootstrap(): Promise<void> {
   const hudAmmo = sidebarEl.querySelector<HTMLElement>('#hud-ammo')!;
   const hudMissiles = sidebarEl.querySelector<HTMLElement>('#hud-missiles')!;
   const hudTime = sidebarEl.querySelector<HTMLSpanElement>('#hud-time')!;
+  const hudSeed = sidebarEl.querySelector<HTMLElement>('#hud-seed')!;
+  const btnNewMap = sidebarEl.querySelector<HTMLButtonElement>('#btn-new-map')!;
   const setupPanel = sidebarEl.querySelector<HTMLDivElement>('#setup-panel')!;
   const wavePanel = sidebarEl.querySelector<HTMLDivElement>('#wave-panel')!;
   const budgetPill = sidebarEl.querySelector<HTMLElement>('#budget-pill')!;
@@ -545,6 +559,45 @@ async function bootstrap(): Promise<void> {
     updateUI();
   }
 
+  async function regenerateMap(nextSeed?: number): Promise<void> {
+    if (isRebuildingMap || benchRunner.active) return;
+    isRebuildingMap = true;
+    btnNewMap.disabled = true;
+    const seed =
+      nextSeed !== undefined ? nextSeed : Math.floor(Math.random() * 899999) + 100000;
+
+    setLoadingProgress(0.05, `Generating map seed #${seed}...`);
+    loadingEl.classList.remove('hidden');
+    await new Promise((r) => requestAnimationFrame(r));
+
+    try {
+      const newTerrain = generateTerrain(CONFIG.terrain, CONFIG.city, seed);
+      const newChunks = await buildTerrainChunksAsync(newTerrain, (frac, msg) => {
+        setLoadingProgress(frac, `Seed #${seed} · ${msg}`);
+      });
+
+      terrain = newTerrain;
+      builtScene.replaceTerrain(newTerrain, newChunks);
+      replaceWorldTerrain(world, newTerrain);
+
+      const newColorRgba = builtScene.terrainChunks.colorTexture.image.data as Uint8Array;
+      minimap?.setTerrain(newTerrain, newColorRgba);
+
+      selectedUnitId = null;
+      hoveredMissileId = null;
+      hoverPoint = null;
+      seenExplosionId = 0;
+      accumulator = 0;
+      hudSeed.textContent = String(newTerrain.seed);
+      rebakeRadarCoverage();
+      updateUI();
+    } finally {
+      loadingEl.classList.add('hidden');
+      btnNewMap.disabled = false;
+      isRebuildingMap = false;
+    }
+  }
+
   function setSetupTool(tool: SetupTool): void {
     setupTool = tool;
     if (tool.kind !== 'select') {
@@ -616,6 +669,7 @@ async function bootstrap(): Promise<void> {
     if (removed && removed.type === 'radar') rebakeRadarCoverage();
     updateUI();
   });
+  btnNewMap.addEventListener('click', () => void regenerateMap());
   btnStart.addEventListener('click', beginWave);
   btnRedoWave.addEventListener('click', beginWave);
   btnEditSetup.addEventListener('click', editCurrentSetup);
@@ -647,8 +701,8 @@ async function bootstrap(): Promise<void> {
     fullRestart,
     syncViews: () => {
       const camDist = rig.getDistance();
-      terrainChunks.updateLod(rig.camera.position);
-      envProps.updateLod(camDist);
+      builtScene.terrainChunks.updateLod(rig.camera.position);
+      builtScene.envProps.updateLod(camDist);
       unitView.sync(world, 0, camDist);
       unitIconView.sync(world, rig.camera, camDist, selectedUnitId);
       missileView.sync(world, 1, rig.camera, camDist, hoveredMissileId);
@@ -1091,9 +1145,8 @@ async function bootstrap(): Promise<void> {
 
   setSetupTool(setupTool);
 
-  // Dismiss loading overlay smoothly once terrain chunks are ready.
+  // Hide loading overlay once initial terrain chunks are ready (reused by "New Map").
   loadingEl.classList.add('hidden');
-  window.setTimeout(() => loadingEl.remove(), 350);
 
   if (params.has('bench')) {
     benchRunner.start(params.get('bench') || 'auto');
@@ -1124,8 +1177,9 @@ async function bootstrap(): Promise<void> {
     handleNewExplosions();
 
     const camDist = rig.getDistance();
-    terrainChunks.updateLod(rig.camera.position);
-    envProps.updateLod(camDist);
+    builtScene.terrainChunks.updateLod(rig.camera.position);
+    builtScene.envProps.updateLod(camDist);
+    builtScene.riverWater.update(dtReal, world.paused, world.slowMo);
 
     if (world.phase === 'setup' && setupTool.kind !== 'select' && hoverPoint) {
       const type: UnitType = setupTool.kind;

@@ -23,60 +23,90 @@ export const CONFIG = {
     baseNoise: 8,
     baseNoiseScale: 0.0092,
     minHeight: 2,
-    maxHeight: 130,
-    seaLevel: 2,
+    maxHeight: 136,
+    /** Sea surface height in meters (river bed carves down to 2 m, river surface sits at ~4.1 m). */
+    seaLevel: 4,
+    riverBedHeight: 2,
+    riverWaterY: 4.1,
     /** Biome boundaries along world X (meters). */
-    mountainMaxX: 388,
-    jungleMaxX: 680,
+    mountainMaxX: 410,
+    jungleMaxX: 685,
     /** Tree canopy height (meters) added to radar LOS occlusion in jungle cells. */
     jungleCanopyHeight: 24,
     /** Sea-skimming altitude (meters) below which ocean wave clutter delays radar lock. */
     seaClutterMaxAlt: 40,
     /** Seconds of continuous radar LOS needed over sea to cut through wave clutter. */
     seaClutterDelaySec: 2.2,
+    /** Seeded ridged-noise mountain range parameters (varied heights, widths, shapes & passes). */
     ridge: {
-      /** Mean world z of the western mountain ridge crest line. */
-      centerZ: 264,
-      wobbleAmp: 28,
-      wobbleFreq: 0.0098,
-      width: 38,
-      minPeak: 68,
-      maxPeak: 112,
-      peakNoiseScale: 0.0082,
-      jagged: 0.34,
-      jaggedNoiseScale: 0.029,
+      centerZ: 255,
+      wobbleAmp: 46,
+      wobbleFreq: 0.0082,
+      width: 58,
+      minPeak: 72,
+      maxPeak: 126,
+      peakNoiseScale: 0.0075,
+      ridgedScale: 0.0115,
+      warpScale: 0.0055,
+      warpAmp: 54,
+      jagged: 0.36,
+      jaggedNoiseScale: 0.028,
+      /** Secondary foothills/massifs spawned deterministically from the map seed. */
+      massifCount: 5,
+      massifMinHeight: 34,
+      massifMaxHeight: 74,
     },
-    /** Deep notches cut through the western mountain ridge for incoming routes. */
+    /** Pass count & sizing carved cleanly through the seeded northern/western mountain range. */
     passes: [
       { x: 140, halfWidth: 16, flatWidth: 22 },
       { x: 306, halfWidth: 16, flatWidth: 22 },
     ],
-    /** Valley & alpine foothills (west mountains + central jungle mounds + coastal bluff). */
+    /** River channel carved from the western/central mountains down to the eastern sea. */
+    river: {
+      headwaterWidth: 16,
+      valleyWidth: 28,
+      mouthWidth: 42,
+      bankWidth: 24,
+      samples: 84,
+      scrollSpeed: 0.55,
+    },
+    /** Reserved flat pads for city, airport (runway+hangars), and power plant (kept flat on every seed). */
+    flatPads: {
+      airport: {
+        x: 315,
+        z: 865,
+        halfW: 86,
+        halfD: 44,
+        blend: 24,
+        groundHeight: 8,
+      },
+      powerPlant: {
+        x: 660,
+        z: 865,
+        halfW: 44,
+        halfD: 38,
+        blend: 22,
+        groundHeight: 8,
+      },
+    },
+    /** Valley & coastal outlook knolls (baseline reference; actual massifs are seeded per map). */
     hills: [
-      // Western alpine hills (mountain radar shadows)
-      { x: 166, z: 506, height: 56, radius: 38 },
-      { x: 320, z: 478, height: 52, radius: 35 },
-      { x: 146, z: 708, height: 44, radius: 32 },
-      { x: 292, z: 742, height: 36, radius: 26 },
-      // Central jungle knolls
-      { x: 506, z: 416, height: 34, radius: 25 },
-      { x: 472, z: 604, height: 30, radius: 23 },
-      // Coastal overlook bluffs on the eastern beach border
-      { x: 666, z: 542, height: 26, radius: 24 },
-      { x: 702, z: 742, height: 22, radius: 22 },
+      { x: 506, z: 416, height: 32, radius: 26 },
+      { x: 676, z: 542, height: 24, radius: 24 },
+      { x: 706, z: 742, height: 20, radius: 22 },
     ],
     /** Open clearings carved inside the jungle canopy for radar & launcher placement. */
     jungleClearings: [
-      { x: 465, z: 298, radius: 48 },
-      { x: 584, z: 375, radius: 52 },
-      { x: 562, z: 548, radius: 56 },
-      { x: 430, z: 492, radius: 48 },
-      { x: 520, z: 708, radius: 62 },
+      { x: 472, z: 292, radius: 48 },
+      { x: 588, z: 372, radius: 52 },
+      { x: 562, z: 530, radius: 56 },
+      { x: 442, z: 485, radius: 48 },
+      { x: 520, z: 720, radius: 64 },
     ],
-    /** Mountain wall along the far-west edge only (east opens to the ocean). */
-    sideWallWidth: 68,
-    sideWallHeight: 82,
-    sideWallNoiseScale: 0.023,
+    /** Mountain wall along the far-west edge only (east opens to the sea). */
+    sideWallWidth: 64,
+    sideWallHeight: 86,
+    sideWallNoiseScale: 0.022,
     /** Flattened plateau the city is built on. */
     cityFlatRadius: 72,
     cityGroundHeight: 8,

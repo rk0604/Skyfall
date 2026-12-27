@@ -81,7 +81,7 @@ export interface SimExplosion {
 }
 
 export interface SimWorld {
-  readonly terrain: Terrain;
+  terrain: Terrain;
   phase: GamePhase;
   budget: number;
   units: PlacedUnit[];
@@ -174,10 +174,13 @@ export function canPlaceUnit(
     return { ok: false, reason: 'Out of bounds' };
   }
 
-  // Landscape placement rules: no units in open sea or dense jungle canopy (use clearings!).
+  // Landscape placement rules: no units in open sea, rivers, or dense jungle canopy.
   const biome = biomeAt(world.terrain, x, z);
   if (biome === BIOME.SEA) {
     return { ok: false, reason: 'Cannot place in open sea' };
+  }
+  if (biome === BIOME.RIVER) {
+    return { ok: false, reason: 'Cannot place in river' };
   }
   if (biome === BIOME.JUNGLE_CANOPY) {
     return { ok: false, reason: 'Dense jungle — place in a clearing' };
@@ -324,6 +327,12 @@ export function resetToSetup(world: SimWorld): void {
   world.interceptors = [];
   world.interceptorsFired = 0;
   world.explosions = [];
+}
+
+/** Swap in a newly generated seeded terrain and reset the world cleanly to setup. */
+export function replaceWorldTerrain(world: SimWorld, newTerrain: Terrain): void {
+  world.terrain = newTerrain;
+  resetToSetup(world);
 }
 
 /** Total interceptors remaining across all placed launchers. */
