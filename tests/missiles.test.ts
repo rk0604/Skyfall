@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { CONFIG } from '../src/config';
 import { createWave, sampleRoute } from '../src/sim/missiles';
-import { generateTerrain, heightAt } from '../src/sim/terrain';
+import { generateTerrain, heightAt, losHeightAtCell } from '../src/sim/terrain';
 import {
   canPlaceUnit,
   createWorld,
@@ -37,7 +37,7 @@ describe('missiles', () => {
     expect(CONFIG.missiles.flightAltitude).toBeLessThan(CONFIG.terrain.ridge.minPeak);
   });
 
-  it('keeps all missile routes clear of terrain along their flight path', () => {
+  it('keeps all missile routes clear of terrain AND jungle tree canopies along their flight path', () => {
     const terrain = generateTerrain();
     const wave = createWave(terrain);
     const clearance = 1.0;
@@ -49,11 +49,14 @@ describe('missiles', () => {
         const dCity = Math.hypot(pos.x - CONFIG.city.x, pos.z - CONFIG.city.z);
         if (dCity < CONFIG.city.hitRadius) continue;
 
-        const ground = heightAt(terrain, pos.x, pos.z);
+        const obsTop = Math.max(
+          heightAt(terrain, pos.x, pos.z),
+          losHeightAtCell(terrain, Math.floor(pos.x), Math.floor(pos.z)),
+        );
         expect(
           pos.y,
-          `Route ${m.routeIndex} clipped terrain at (${pos.x.toFixed(1)}, ${pos.z.toFixed(1)}): missile y=${pos.y.toFixed(1)}, ground=${ground}`,
-        ).toBeGreaterThanOrEqual(ground + clearance);
+          `Route ${m.routeIndex} clipped terrain/trees at (${pos.x.toFixed(1)}, ${pos.z.toFixed(1)}): missile y=${pos.y.toFixed(1)}, obstacleTop=${obsTop}`,
+        ).toBeGreaterThanOrEqual(obsTop + clearance);
       }
     }
   });

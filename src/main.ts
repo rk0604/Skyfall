@@ -269,7 +269,12 @@ const rig = new CameraRig(renderer.domElement, {
       lastAlpha,
     );
     if (missile) {
-      const res = fireInterceptor(world, missile.id, world.selectedInterceptor);
+      let res = fireInterceptor(world, missile.id, world.selectedInterceptor);
+      // If selected type has no ammo/launcher placed, fall back to any eligible launcher so clicks always fire!
+      if (!res.ok && ammoRemainingByVariant(world, world.selectedInterceptor) === 0) {
+        const fallback = fireInterceptor(world, missile.id);
+        if (fallback.ok) res = fallback;
+      }
       if (!res.ok && res.reason) {
         showToast(res.reason);
       }

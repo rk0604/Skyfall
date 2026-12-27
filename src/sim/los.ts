@@ -55,14 +55,15 @@ export function hasLineOfSight(terrain: Terrain, from: Vec3, to: Vec3, maxRange?
   const dx = to.x - from.x;
   const dy = to.y - from.y;
   const dz = to.z - from.z;
-  const distSq = dx * dx + dy * dy + dz * dz;
+  const horizLenSq = dx * dx + dz * dz;
 
-  if (maxRange !== undefined && distSq > maxRange * maxRange) {
+  // Check horizontal range so high-altitude ballistic missiles inside the ground
+  // radar footprint never pop out of the top of the dome at apogee.
+  if (maxRange !== undefined && horizLenSq > maxRange * maxRange) {
     return false;
   }
 
   // Degenerate or vertical ray: check column directly beneath if inside map.
-  const horizLenSq = dx * dx + dz * dz;
   if (horizLenSq < 1e-10) {
     const cx = Math.floor(from.x);
     const cz = Math.floor(from.z);

@@ -84,6 +84,7 @@ export class MissileView {
       const mesh = new THREE.Mesh(defaultGeom, sharedMat);
       mesh.castShadow = false;
       mesh.receiveShadow = false;
+      mesh.frustumCulled = false;
       mesh.visible = false;
 
       const trailPositions = new Float32Array(M.trailPoints * 3);

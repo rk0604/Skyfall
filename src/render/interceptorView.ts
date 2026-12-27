@@ -26,6 +26,7 @@ interface DebrisPreset {
 const IC = CONFIG.interceptors;
 const EX = CONFIG.explosions;
 const IC_POOL_SIZE = 24;
+const MAX_PLUME_CUBES = IC_POOL_SIZE * 14;
 const MAX_EXPLOSIONS = 16;
 const MAX_DEBRIS = MAX_EXPLOSIONS * EX.particleCount;
 
@@ -69,10 +70,13 @@ const DEBRIS_TEMPLATES: DebrisPreset[][] = Array.from({ length: 8 }, (_, variant
 export class InterceptorView {
   readonly group = new THREE.Group();
   private readonly icPool: InterceptorSlot[] = [];
+  private readonly plumeMesh: THREE.InstancedMesh;
   private readonly flashMesh: THREE.InstancedMesh;
   private readonly debrisMesh: THREE.InstancedMesh;
   private readonly lookTarget = new THREE.Vector3();
   private readonly dummy = new THREE.Object3D();
+  private readonly tmpCol = new THREE.Color();
+  private readonly hotCore = new THREE.Color(0xfffbeb);
 
   constructor() {
     this.group.name = 'interceptors';
@@ -84,6 +88,7 @@ export class InterceptorView {
       const mesh = new THREE.Mesh(defaultGeom, sharedMat);
       mesh.castShadow = false;
       mesh.receiveShadow = false;
+      mesh.frustumCulled = false;
       mesh.visible = false;
 
       const trailPositions = new Float32Array(IC.trailPoints * 3);
@@ -119,7 +124,14 @@ export class InterceptorView {
     this.debrisMesh.frustumCulled = false;
     this.debrisMesh.count = 0;
 
-    this.group.add(this.flashMesh, this.debrisMesh);
+    // Bold glowing voxel exhaust plume cubes trailing every flying interceptor (1 draw call).
+    const plumeGeom = new THREE.BoxGeometry(1, 1, 1);
+    const plumeMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+    this.plumeMesh = new THREE.InstancedMesh(plumeGeom, plumeMat, MAX_PLUME_CUBES);
+    this.plumeMesh.frustumCulled = false;
+    this.plumeMesh.count = 0;
+
+    this.group.add(this.plumeMesh, this.flashMesh, this.debrisMesh);
   }
 
   sync(world: SimWorld, alpha: number): void {
@@ -129,6 +141,7 @@ export class InterceptorView {
 
   private syncInterceptors(world: SimWorld, alpha: number): void {
     let used = 0;
+    let plumeIdx = 0;
 
     for (const ic of world.interceptors) {
       if (ic.status !== 'flying') continue;
@@ -154,6 +167,24 @@ export class InterceptorView {
       slot.mesh.lookAt(this.lookTarget);
 
       this.updateTrail(slot, ic, x, y, z);
+
+      // Emit bright glowing exhaust cubes along the interceptor's wake so it stands out clearly.
+      const hist = ic.history;
+      const samples = Math.min(12, hist.length);
+      for (let s = 0; s < samples && plumeIdx < MAX_PLUME_CUBES; s++) {
+        const hi = Math.max(0, hist.length - 1 - s * 2);
+        const p = s === 0 ? { x, y, z } : hist[hi];
+        const frac = s / Math.max(1, samples - 1);
+        const size = (1.35 - frac * 0.85) * (ic.def.modelScale / 2.2);
+        this.dummy.position.set(p.x, p.y, p.z);
+        this.dummy.rotation.set(frac * 2, frac * 3, 0);
+        this.dummy.scale.setScalar(Math.max(0.35, size));
+        this.dummy.updateMatrix();
+        this.plumeMesh.setMatrixAt(plumeIdx, this.dummy.matrix);
+        this.tmpCol.setHex(ic.def.trailHeadHex).lerp(this.hotCore, Math.max(0, 1 - frac * 1.6));
+        this.plumeMesh.setColorAt(plumeIdx, this.tmpCol);
+        plumeIdx++;
+      }
     }
 
     for (let i = used; i < this.icPool.length; i++) {
@@ -162,6 +193,13 @@ export class InterceptorView {
         slot.mesh.visible = false;
         slot.trail.visible = false;
       }
+    }
+
+    this.plumeMesh.count = plumeIdx;
+    this.plumeMesh.visible = plumeIdx > 0;
+    if (plumeIdx > 0) {
+      this.plumeMesh.instanceMatrix.needsUpdate = true;
+      if (this.plumeMesh.instanceColor) this.plumeMesh.instanceColor.needsUpdate = true;
     }
   }
 
@@ -250,6 +288,8 @@ export class InterceptorView {
       slot.trail.geometry.dispose();
       slot.trailMat.dispose();
     }
+    this.plumeMesh.geometry.dispose();
+    (this.plumeMesh.material as THREE.Material).dispose();
     this.flashMesh.geometry.dispose();
     (this.flashMesh.material as THREE.Material).dispose();
     this.debrisMesh.geometry.dispose();

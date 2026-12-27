@@ -1,7 +1,7 @@
 import { CONFIG } from '../config';
 import { getThreatDef, type ThreatDef, type ThreatVariantId } from './catalog';
 import { mulberry32 } from './rng';
-import { heightAt, type Terrain } from './terrain';
+import { losHeightAtCell, type Terrain } from './terrain';
 import { cloneVec3, distVec3, lerpVec3, normalizeVec3, subVec3, vec3, type Vec3 } from './vec3';
 
 export type MissileStatus = 'pending' | 'flying' | 'impacted' | 'destroyed';
@@ -249,15 +249,19 @@ export function buildRoute(
       y = y + (targetY - y) * k * k;
     }
 
+    // Terrain + jungle canopy clearance (so missiles skim cleanly above treetops and never clip trees!).
     if (terrain && dCity >= city.hitRadius && x >= 0 && x < terrain.width && z >= 0 && z < terrain.depth) {
-      const ground = Math.max(
-        heightAt(terrain, x, z),
-        heightAt(terrain, x + 1, z),
-        heightAt(terrain, x - 1, z),
-        heightAt(terrain, x, z + 1),
-        heightAt(terrain, x, z - 1),
+      const cx = Math.floor(x);
+      const cz = Math.floor(z);
+      const topObs = Math.max(
+        losHeightAtCell(terrain, cx, cz),
+        losHeightAtCell(terrain, cx + 1, cz),
+        losHeightAtCell(terrain, cx - 1, cz),
+        losHeightAtCell(terrain, cx, cz + 1),
+        losHeightAtCell(terrain, cx, cz - 1),
       );
-      const minClearY = ground + 2.5;
+      // Tree crown visual top extends ~2 voxels above canopy losHeight; add +3.0 margin to clear leaves cleanly.
+      const minClearY = topObs + 3.0;
       if (y < minClearY) y = minClearY;
     }
 
@@ -271,14 +275,16 @@ export function buildRoute(
       if (dCity < city.hitRadius) continue;
       const avgY = (points[i - 1].y + p.y * 2 + points[i + 1].y) * 0.25;
       if (terrain && p.x >= 0 && p.x < terrain.width && p.z >= 0 && p.z < terrain.depth) {
-        const ground = Math.max(
-          heightAt(terrain, p.x, p.z),
-          heightAt(terrain, p.x + 1, p.z),
-          heightAt(terrain, p.x - 1, p.z),
-          heightAt(terrain, p.x, p.z + 1),
-          heightAt(terrain, p.x, p.z - 1),
+        const cx = Math.floor(p.x);
+        const cz = Math.floor(p.z);
+        const topObs = Math.max(
+          losHeightAtCell(terrain, cx, cz),
+          losHeightAtCell(terrain, cx + 1, cz),
+          losHeightAtCell(terrain, cx - 1, cz),
+          losHeightAtCell(terrain, cx, cz + 1),
+          losHeightAtCell(terrain, cx, cz - 1),
         );
-        p.y = Math.max(avgY, ground + 2.0);
+        p.y = Math.max(avgY, topObs + 2.6);
       } else {
         p.y = avgY;
       }

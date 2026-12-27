@@ -12,7 +12,7 @@ import { segmentHitsTerrain, sweptSphereHit } from './collision';
 import { hasRadarDetection } from './los';
 import { createWave, sampleRoute, type Missile } from './missiles';
 import { mulberry32 } from './rng';
-import { BIOME, biomeAt, heightAt, type Terrain } from './terrain';
+import { BIOME, biomeAt, heightAt, losHeightAtCell, type Terrain } from './terrain';
 import {
   addVec3,
   cloneVec3,
@@ -400,7 +400,10 @@ export function fireInterceptor(
       blockedByAlt = true;
       continue;
     }
-    const dSq = distSqVec3(u.eyePos, targetPos);
+    // Check horizontal engagement range so high-altitude targets inside the ring are reachable.
+    const dxL = u.eyePos.x - targetPos.x;
+    const dzL = u.eyePos.z - targetPos.z;
+    const dSq = dxL * dxL + dzL * dzL;
     if (dSq <= u.range * u.range && dSq < bestDistSq) {
       bestDistSq = dSq;
       bestLauncher = u;
@@ -633,7 +636,7 @@ export function stepWorld(world: SimWorld, dt: number): void {
     const actualZ = s.pos.z + m.dodgeOffset.z * diveFade;
     let actualY = s.pos.y + m.dodgeOffset.y * diveFade;
 
-    // Keep evasive jinks safely clear of terrain hillsides.
+    // Keep evasive jinks safely clear of both terrain hillsides AND jungle tree canopies.
     const dCityHoriz = Math.hypot(actualX - city.x, actualZ - city.z);
     if (
       dCityHoriz >= city.hitRadius &&
@@ -642,7 +645,7 @@ export function stepWorld(world: SimWorld, dt: number): void {
       actualZ >= 0 &&
       actualZ < world.terrain.depth
     ) {
-      const minY = heightAt(world.terrain, actualX, actualZ) + 2.0;
+      const minY = losHeightAtCell(world.terrain, Math.floor(actualX), Math.floor(actualZ)) + 2.6;
       if (actualY < minY) actualY = minY;
     }
 
@@ -751,7 +754,7 @@ export function stepWorld(world: SimWorld, dt: number): void {
     const distToGoal = distVec3(ic.pos, ic.lastKnownPos);
     let desiredDir = distToGoal > 1e-4 ? normalizeVec3(toGoal) : cloneVec3(ic.dir);
 
-    // Terrain-avoidance lofting: climb over hills/ridges ahead when not already on terminal approach.
+    // Terrain & tree-canopy avoidance lofting: climb over hills/ridges/canopy ahead.
     if (distToGoal > 7) {
       let needClimb = 0;
       for (const lookDist of [6, 12, 18]) {
@@ -759,13 +762,13 @@ export function stepWorld(world: SimWorld, dt: number): void {
         const ly = ic.pos.y + ic.dir.y * lookDist;
         const lz = ic.pos.z + ic.dir.z * lookDist;
         if (lx >= 0 && lx < world.terrain.width && lz >= 0 && lz < world.terrain.depth) {
-          const groundY = heightAt(world.terrain, lx, lz);
-          const deficit = groundY + 4.5 - ly;
+          const obsY = losHeightAtCell(world.terrain, Math.floor(lx), Math.floor(lz));
+          const deficit = obsY + 4.5 - ly;
           if (deficit > needClimb) needClimb = deficit;
         }
       }
       if (needClimb > 0) {
-        const climbBias = Math.min(2.0, needClimb * 0.18);
+        const climbBias = Math.min(2.2, needClimb * 0.2);
         desiredDir = normalizeVec3(vec3(desiredDir.x, desiredDir.y + climbBias, desiredDir.z));
       }
     }
