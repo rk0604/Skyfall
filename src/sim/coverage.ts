@@ -1,16 +1,18 @@
-import { hasLineOfSight } from './los';
+import { hasRadarDetection } from './los';
 import type { Terrain } from './terrain';
 import type { Vec3 } from './vec3';
 
 export interface CoverageRadarInput {
   readonly eyePos: Vec3;
   readonly range: number;
+  readonly facingRad?: number;
+  readonly fovDeg?: number;
 }
 
 /**
  * Compute a `width x depth` coverage byte mask (0 = blind, 255 = covered) at
- * `flightAltitude` using the exact same `hasLineOfSight()` function used for
- * missile detection.
+ * `flightAltitude` using the exact same `hasRadarDetection()` / `hasLineOfSight()`
+ * function used for missile detection.
  */
 export function computeCoverageMask(
   terrain: Terrain,
@@ -24,6 +26,8 @@ export function computeCoverageMask(
 
   for (const radar of radars) {
     const r = radar.range;
+    const facing = radar.facingRad ?? 0;
+    const fov = radar.fovDeg ?? 360;
     const minX = Math.max(0, Math.floor(radar.eyePos.x - r));
     const maxX = Math.min(terrain.width - 1, Math.ceil(radar.eyePos.x + r));
     const minZ = Math.max(0, Math.floor(radar.eyePos.z - r));
@@ -42,7 +46,7 @@ export function computeCoverageMask(
         if (dx * dx + dzSq > rSq) continue;
         target.x = tx;
         target.z = tz;
-        if (hasLineOfSight(terrain, radar.eyePos, target, r)) {
+        if (hasRadarDetection(terrain, radar.eyePos, target, r, facing, fov)) {
           mask[rowOffset + cx] = 255;
         }
       }

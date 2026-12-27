@@ -34,8 +34,9 @@ Designed for both trackpads and mice.
 | `R` / `F` or right-drag vertically | Tilt camera |
 | `W A S D` / arrow keys | Pan camera |
 | `0` / `Esc` | Select mode / clear selection |
-| `1` / `2` | Select Radar or Launcher (setup) |
-| Click (without dragging) | Place unit (setup) · Fire at tracked missile (wave) · Inspect unit & range dome |
+| `1` / `2` / `3` | Select Short-Range / Long-Range / High-Altitude interceptor (setup & wave) |
+| `X` | Rotate Fire Control radar sector aim 45° (setup) |
+| Click (without dragging) | Place unit (setup) · Fire selected interceptor at tracked threat (wave) · Inspect unit & dome |
 | `Z` | Undo last placement (setup) |
 | `T` | Toggle Auto-Fire mode (ON / OFF) |
 | `G` | Toggle Graphics preset (High / Low) |

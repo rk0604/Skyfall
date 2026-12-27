@@ -78,13 +78,14 @@ export class BenchmarkRunner {
     this.triangles = [];
 
     fullRestart();
-    // Fixed deterministic layout covering the full valley and all passes.
+    // Fixed deterministic layout showcasing variants within the $400 budget:
+    // 1 Mobile Radar ($60) + Short ($65) + Long ($110) + High-Alt ($135) = $370.
     const w = world.terrain.width;
     const d = world.terrain.depth;
-    placeUnit(world, 'radar', Math.round(w * 0.375) + 0.5, Math.round(d * 0.62) + 0.5);
-    placeUnit(world, 'radar', Math.round(w * 0.625) + 0.5, Math.round(d * 0.62) + 0.5);
-    placeUnit(world, 'launcher', Math.round(w * 0.44) + 0.5, Math.round(d * 0.76) + 0.5);
-    placeUnit(world, 'launcher', Math.round(w * 0.56) + 0.5, Math.round(d * 0.76) + 0.5);
+    placeUnit(world, 'radar', Math.round(w * 0.5) + 0.5, Math.round(d * 0.62) + 0.5, 'mobile');
+    placeUnit(world, 'launcher', Math.round(w * 0.42) + 0.5, Math.round(d * 0.76) + 0.5, 'short');
+    placeUnit(world, 'launcher', Math.round(w * 0.5) + 0.5, Math.round(d * 0.74) + 0.5, 'long');
+    placeUnit(world, 'launcher', Math.round(w * 0.58) + 0.5, Math.round(d * 0.76) + 0.5, 'high');
     world.autoFire = true;
     beginWave();
 

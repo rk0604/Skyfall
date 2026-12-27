@@ -2,14 +2,15 @@ import * as THREE from 'three';
 import { CONFIG } from '../config';
 import { sampleRoute, type Missile } from '../sim/missiles';
 import type { SimWorld } from '../sim/world';
-import { buildMissileModel } from './voxelModels';
+import { getSharedUnitMaterial, getThreatGeometry } from './modelRegistry';
 
 interface MissileSlot {
-  readonly mesh: THREE.Group;
+  readonly mesh: THREE.Mesh;
   readonly trail: THREE.Line;
   readonly trailPositions: Float32Array;
   readonly reticle: THREE.LineLoop;
   readonly reticleMat: THREE.LineBasicMaterial;
+  currentModelId: string;
 }
 
 const M = CONFIG.missiles;
@@ -43,8 +44,8 @@ function createSharedTrailColors(): THREE.BufferAttribute {
 }
 
 /**
- * Pooled renderer for tracked missiles, exhaust trails, and target reticles.
- * Zero GPU buffer allocations during gameplay or across resets.
+ * Pooled renderer for tracked threats (supporting all data-driven threat
+ * variants and `.vox` overrides), exhaust trails, and target/decoy reticles.
  */
 export class MissileView {
   readonly group = new THREE.Group();
@@ -64,9 +65,13 @@ export class MissileView {
       opacity: 0.78,
     });
 
+    const defaultGeom = getThreatGeometry('threat-cruise');
+    const sharedMat = getSharedUnitMaterial();
+
     for (let i = 0; i < POOL_SIZE; i++) {
-      const mesh = buildMissileModel();
-      mesh.scale.setScalar(M.modelScale);
+      const mesh = new THREE.Mesh(defaultGeom, sharedMat);
+      mesh.castShadow = false;
+      mesh.receiveShadow = false;
       mesh.visible = false;
 
       const trailPositions = new Float32Array(M.trailPoints * 3);
@@ -88,7 +93,14 @@ export class MissileView {
       reticle.visible = false;
 
       this.group.add(mesh, trail, reticle);
-      this.pool.push({ mesh, trail, trailPositions, reticle, reticleMat });
+      this.pool.push({
+        mesh,
+        trail,
+        trailPositions,
+        reticle,
+        reticleMat,
+        currentModelId: 'threat-cruise',
+      });
     }
   }
 
@@ -115,9 +127,6 @@ export class MissileView {
     }
   }
 
-  /**
-   * Screen-space pick for a tracked missile within `maxPx` pixels of the cursor.
-   */
   pickTrackedMissile(
     clientX: number,
     clientY: number,
@@ -160,6 +169,13 @@ export class MissileView {
     camera: THREE.Camera,
     hovered: boolean,
   ): void {
+    // Swap shared geometry reference if this slot renders a different threat variant.
+    if (slot.currentModelId !== m.def.modelId) {
+      slot.mesh.geometry = getThreatGeometry(m.def.modelId);
+      slot.currentModelId = m.def.modelId;
+    }
+    slot.mesh.scale.setScalar(m.def.modelScale);
+
     const x = m.prevPos.x + (m.pos.x - m.prevPos.x) * alpha;
     const y = m.prevPos.y + (m.pos.y - m.prevPos.y) * alpha;
     const z = m.prevPos.z + (m.pos.z - m.prevPos.z) * alpha;
@@ -168,11 +184,13 @@ export class MissileView {
     this.lookTarget.set(x + m.dir.x, y + m.dir.y, z + m.dir.z);
     slot.mesh.lookAt(this.lookTarget);
 
+    // Reticle colour: revealed decoy turns muted amber-grey; real threats are bright red (yellow on hover).
     slot.reticle.position.set(x, y, z);
     slot.reticle.quaternion.copy(camera.quaternion);
-    slot.reticle.scale.setScalar(hovered ? 1.45 : 1.0);
-    slot.reticleMat.color.setHex(hovered ? 0xffe066 : 0xff4d4f);
-    slot.reticleMat.opacity = hovered ? 1.0 : 0.82;
+    slot.reticle.scale.setScalar(hovered ? 1.45 : m.revealedDecoy ? 0.85 : 1.0);
+    const baseHex = m.revealedDecoy ? 0x9ca3af : 0xff4d4f;
+    slot.reticleMat.color.setHex(hovered ? 0xffe066 : baseHex);
+    slot.reticleMat.opacity = hovered ? 1.0 : m.revealedDecoy ? 0.55 : 0.84;
 
     const count = M.trailPoints;
     const stepLen = 0.85;

@@ -1,6 +1,49 @@
 import { heightAtCell, type Terrain } from './terrain';
 import type { Vec3 } from './vec3';
 
+/** Wrap an angle in radians to [-PI, PI]. */
+function wrapAngle(a: number): number {
+  let r = (a + Math.PI) % (Math.PI * 2);
+  if (r < 0) r += Math.PI * 2;
+  return r - Math.PI;
+}
+
+/**
+ * Horizontal sector check for directional radars.
+ * `facingRad = 0` points straight North (-Z); positive angles turn clockwise (East = +PI/2).
+ */
+export function isWithinRadarSector(
+  origin: Vec3,
+  target: Vec3,
+  facingRad = 0,
+  fovDeg = 360,
+): boolean {
+  if (fovDeg >= 360) return true;
+  const dx = target.x - origin.x;
+  const dz = target.z - origin.z;
+  if (dx * dx + dz * dz < 1e-8) return true;
+  const angle = Math.atan2(dx, -dz);
+  const halfFov = ((fovDeg * Math.PI) / 180) * 0.5;
+  return Math.abs(wrapAngle(angle - facingRad)) <= halfFov;
+}
+
+/**
+ * Combined radar detection check: horizontal sector FOV + range + terrain LOS.
+ */
+export function hasRadarDetection(
+  terrain: Terrain,
+  radarEye: Vec3,
+  target: Vec3,
+  maxRange: number,
+  facingRad = 0,
+  fovDeg = 360,
+): boolean {
+  if (!isWithinRadarSector(radarEye, target, facingRad, fovDeg)) {
+    return false;
+  }
+  return hasLineOfSight(terrain, radarEye, target, maxRange);
+}
+
 /**
  * Single shared line-of-sight test against the voxel heightmap terrain.
  * Uses exact 2D DDA grid traversal over terrain columns from `from` to `to`.

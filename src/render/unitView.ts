@@ -1,94 +1,146 @@
 import * as THREE from 'three';
 import { CONFIG } from '../config';
+import {
+  getInterceptorDef,
+  getRadarDef,
+  type InterceptorVariantId,
+  type RadarVariantId,
+} from '../sim/catalog';
 import type { PlacedUnit, SimWorld, UnitType } from '../sim/world';
-import { buildLauncherModel, buildRadarModel } from './voxelModels';
+import { buildUnitModelById, type BuiltUnitRig } from './modelRegistry';
 
 interface UnitVisual {
   readonly id: number;
   readonly type: UnitType;
+  readonly variantId: string;
   readonly root: THREE.Group;
-  readonly ring: THREE.LineLoop;
-  readonly dish?: THREE.Object3D;
+  readonly ring: THREE.Line;
+  readonly spinner?: THREE.Object3D;
+  readonly spinSpeed: number;
 }
 
 interface HoloDome {
   readonly group: THREE.Group;
+  readonly shell: THREE.Mesh;
   readonly shellMat: THREE.MeshBasicMaterial;
+  readonly grid: THREE.LineSegments;
   readonly gridMat: THREE.LineBasicMaterial;
+  readonly ring: THREE.Line;
   readonly ringMat: THREE.LineBasicMaterial;
+  fovDeg: number;
 }
 
-const COLOR_RADAR = 0x38bdf8;
-const COLOR_LAUNCHER = 0x4ade80;
 const COLOR_INVALID = 0xf87171;
 
-// Shared unit circle geometry so placed units never allocate/leak new ring geometries.
-let sharedUnitRingGeom: THREE.BufferGeometry | null = null;
-function getUnitRingGeometry(): THREE.BufferGeometry {
-  if (!sharedUnitRingGeom) {
-    const segs = 64;
-    const pts: THREE.Vector3[] = [];
-    for (let i = 0; i < segs; i++) {
+const ringGeomCache = new Map<number, THREE.BufferGeometry>();
+
+/** Cached ground ring or sector wedge outline (for narrow-FOV Fire Control radar). */
+function getSectorRingGeometry(fovDeg: number): THREE.BufferGeometry {
+  const key = Math.round(fovDeg);
+  let g = ringGeomCache.get(key);
+  if (g) return g;
+
+  const pts: THREE.Vector3[] = [];
+  const segs = 64;
+  if (key >= 360) {
+    for (let i = 0; i <= segs; i++) {
       const a = (i / segs) * Math.PI * 2;
-      pts.push(new THREE.Vector3(Math.cos(a), 0, Math.sin(a)));
+      pts.push(new THREE.Vector3(Math.sin(a), 0, -Math.cos(a)));
     }
-    sharedUnitRingGeom = new THREE.BufferGeometry().setFromPoints(pts);
+  } else {
+    const half = ((key * Math.PI) / 180) * 0.5;
+    pts.push(new THREE.Vector3(0, 0, 0));
+    const arcSegs = Math.max(12, Math.round((segs * key) / 360));
+    for (let i = 0; i <= arcSegs; i++) {
+      const a = -half + (i / arcSegs) * half * 2;
+      pts.push(new THREE.Vector3(Math.sin(a), 0, -Math.cos(a)));
+    }
+    pts.push(new THREE.Vector3(0, 0, 0));
   }
-  return sharedUnitRingGeom;
+  g = new THREE.BufferGeometry().setFromPoints(pts);
+  ringGeomCache.set(key, g);
+  return g;
 }
 
-/**
- * Clean holographic range dome: soft translucent hemisphere + crisp latitude
- * rings and meridian arcs (no messy diagonal triangle wireframe edges).
- */
-function buildHoloDome(): HoloDome {
-  const group = new THREE.Group();
+const domeShellCache = new Map<number, THREE.BufferGeometry>();
+const domeGridCache = new Map<number, THREE.BufferGeometry>();
 
-  const hemiGeom = new THREE.SphereGeometry(1, 36, 16, 0, Math.PI * 2, 0, Math.PI * 0.5);
+function getDomeGeometries(fovDeg: number): { shellGeom: THREE.BufferGeometry; gridGeom: THREE.BufferGeometry } {
+  const key = Math.round(fovDeg);
+  let shellGeom = domeShellCache.get(key);
+  let gridGeom = domeGridCache.get(key);
+  if (shellGeom && gridGeom) return { shellGeom, gridGeom };
+
+  const fovRad = (Math.min(360, key) * Math.PI) / 180;
+  // Three.js SphereGeometry phi=0 starts along +X; align sector centre along -Z (north).
+  const phiStart = -Math.PI * 0.5 - fovRad * 0.5;
+  shellGeom = new THREE.SphereGeometry(1, 32, 14, phiStart, fovRad, 0, Math.PI * 0.5);
+
+  const segVerts: number[] = [];
+  const latAngles = [0.22, 0.48, 0.76, 1.08];
+  const half = fovRad * 0.5;
+  const arcSegs = Math.max(12, Math.round((64 * Math.min(360, key)) / 360));
+
+  for (const elev of latAngles) {
+    const r = Math.cos(elev);
+    const y = Math.sin(elev);
+    for (let i = 0; i < arcSegs; i++) {
+      const a0 = -half + (i / arcSegs) * fovRad;
+      const a1 = -half + ((i + 1) / arcSegs) * fovRad;
+      segVerts.push(Math.sin(a0) * r, y, -Math.cos(a0) * r);
+      segVerts.push(Math.sin(a1) * r, y, -Math.cos(a1) * r);
+    }
+  }
+
+  const meridianCount = key >= 360 ? 8 : 5;
+  const vertSegs = 14;
+  for (let m = 0; m < meridianCount; m++) {
+    const az =
+      key >= 360
+        ? (m / meridianCount) * Math.PI * 2
+        : -half + (m / Math.max(1, meridianCount - 1)) * fovRad;
+    const sx = Math.sin(az);
+    const cz = -Math.cos(az);
+    for (let i = 0; i < vertSegs; i++) {
+      const e0 = (i / vertSegs) * Math.PI * 0.5;
+      const e1 = ((i + 1) / vertSegs) * Math.PI * 0.5;
+      segVerts.push(sx * Math.cos(e0), Math.sin(e0), cz * Math.cos(e0));
+      segVerts.push(sx * Math.cos(e1), Math.sin(e1), cz * Math.cos(e1));
+    }
+  }
+
+  // Sector boundary walls for narrow-FOV radars
+  if (key < 360) {
+    for (const side of [-half, half]) {
+      const sx = Math.sin(side);
+      const cz = -Math.cos(side);
+      segVerts.push(0, 0, 0, sx, 0, cz);
+      segVerts.push(0, 0, 0, 0, 1, 0);
+    }
+  }
+
+  gridGeom = new THREE.BufferGeometry();
+  gridGeom.setAttribute('position', new THREE.Float32BufferAttribute(segVerts, 3));
+  domeShellCache.set(key, shellGeom);
+  domeGridCache.set(key, gridGeom);
+  return { shellGeom, gridGeom };
+}
+
+function buildHoloDome(fovDeg = 360): HoloDome {
+  const group = new THREE.Group();
+  const { shellGeom, gridGeom } = getDomeGeometries(fovDeg);
+
   const shellMat = new THREE.MeshBasicMaterial({
-    color: COLOR_RADAR,
+    color: 0x38bdf8,
     transparent: true,
     opacity: 0.11,
     depthWrite: false,
     side: THREE.DoubleSide,
   });
-  const shell = new THREE.Mesh(hemiGeom, shellMat);
+  const shell = new THREE.Mesh(shellGeom, shellMat);
 
-  const segVerts: number[] = [];
-  const latAngles = [0.22, 0.48, 0.76, 1.08];
-  const circleSegs = 64;
-  for (const elev of latAngles) {
-    const r = Math.cos(elev);
-    const y = Math.sin(elev);
-    for (let i = 0; i < circleSegs; i++) {
-      const a0 = (i / circleSegs) * Math.PI * 2;
-      const a1 = ((i + 1) / circleSegs) * Math.PI * 2;
-      segVerts.push(Math.cos(a0) * r, y, Math.sin(a0) * r);
-      segVerts.push(Math.cos(a1) * r, y, Math.sin(a1) * r);
-    }
-  }
-  const meridians = 8;
-  const arcSegs = 20;
-  for (let m = 0; m < meridians; m++) {
-    const az = (m / meridians) * Math.PI;
-    const cx = Math.cos(az);
-    const sz = Math.sin(az);
-    for (let i = 0; i < arcSegs; i++) {
-      const e0 = (i / arcSegs) * Math.PI;
-      const e1 = ((i + 1) / arcSegs) * Math.PI;
-      const r0 = Math.cos(e0);
-      const y0 = Math.sin(e0);
-      const r1 = Math.cos(e1);
-      const y1 = Math.sin(e1);
-      segVerts.push(cx * r0, y0, sz * r0);
-      segVerts.push(cx * r1, y1, sz * r1);
-    }
-  }
-
-  const gridGeom = new THREE.BufferGeometry();
-  gridGeom.setAttribute('position', new THREE.Float32BufferAttribute(segVerts, 3));
   const gridMat = new THREE.LineBasicMaterial({
-    color: COLOR_RADAR,
+    color: 0x38bdf8,
     transparent: true,
     opacity: 0.28,
     depthWrite: false,
@@ -96,26 +148,36 @@ function buildHoloDome(): HoloDome {
   const grid = new THREE.LineSegments(gridGeom, gridMat);
 
   const ringMat = new THREE.LineBasicMaterial({
-    color: COLOR_RADAR,
+    color: 0x38bdf8,
     transparent: true,
     opacity: 0.78,
   });
-  const ring = new THREE.LineLoop(getUnitRingGeometry(), ringMat);
+  const ring = new THREE.Line(getSectorRingGeometry(fovDeg), ringMat);
   ring.position.y = 0.08;
 
   group.add(shell, grid, ring);
-  return { group, shellMat, gridMat, ringMat };
+  return { group, shell, shellMat, grid, gridMat, ring, ringMat, fovDeg };
 }
 
-function setDomeColor(dome: HoloDome, hex: number): void {
-  dome.shellMat.color.setHex(hex);
-  dome.gridMat.color.setHex(hex);
-  dome.ringMat.color.setHex(hex);
+function configureDome(dome: HoloDome, range: number, colorHex: number, fovDeg: number, facingRad: number): void {
+  if (Math.round(dome.fovDeg) !== Math.round(fovDeg)) {
+    const { shellGeom, gridGeom } = getDomeGeometries(fovDeg);
+    dome.shell.geometry = shellGeom;
+    dome.grid.geometry = gridGeom;
+    dome.ring.geometry = getSectorRingGeometry(fovDeg);
+    dome.fovDeg = fovDeg;
+  }
+  dome.group.scale.setScalar(range);
+  // FacingRad: +clockwise from North (-Z), Three.js rotation.y is +counter-clockwise.
+  dome.group.rotation.y = -facingRad;
+  dome.shellMat.color.setHex(colorHex);
+  dome.gridMat.color.setHex(colorHex);
+  dome.ringMat.color.setHex(colorHex);
 }
 
 /**
- * Renders placed radars & launchers, the placement preview dome, and the
- * holographic dome for any selected unit. Shares all geometries and materials
+ * Renders placed radar & launcher variants, holographic preview domes (including
+ * narrow Fire Control sectors), and selected unit domes. Shares all geometries
  * across resets for flat WebGL memory.
  */
 export class UnitView {
@@ -123,82 +185,115 @@ export class UnitView {
   private readonly visuals = new Map<number, UnitVisual>();
 
   private readonly previewGroup = new THREE.Group();
-  private readonly radarGhost: THREE.Group;
-  private readonly launcherGhost: THREE.Group;
+  private readonly ghostCache = new Map<string, BuiltUnitRig>();
+  private activeGhostModelId = '';
   private readonly previewDome: HoloDome;
   private readonly selectedDome: HoloDome;
 
-  private readonly radarRingMat: THREE.LineBasicMaterial;
-  private readonly launcherRingMat: THREE.LineBasicMaterial;
+  private readonly ringMats = new Map<number, THREE.LineBasicMaterial>();
 
   constructor() {
     this.group.name = 'units';
-
-    this.radarRingMat = new THREE.LineBasicMaterial({
-      color: COLOR_RADAR,
-      transparent: true,
-      opacity: 0.35,
-    });
-    this.launcherRingMat = new THREE.LineBasicMaterial({
-      color: COLOR_LAUNCHER,
-      transparent: true,
-      opacity: 0.35,
-    });
-
-    this.radarGhost = buildRadarModel(false);
-    this.radarGhost.scale.setScalar(CONFIG.radar.modelScale);
-    this.launcherGhost = buildLauncherModel(false);
-    this.launcherGhost.scale.setScalar(CONFIG.launcher.modelScale);
-    this.previewDome = buildHoloDome();
-
-    this.previewGroup.add(this.radarGhost, this.launcherGhost, this.previewDome.group);
+    this.previewDome = buildHoloDome(360);
+    this.previewGroup.add(this.previewDome.group);
     this.previewGroup.visible = false;
 
-    this.selectedDome = buildHoloDome();
+    this.selectedDome = buildHoloDome(360);
     this.selectedDome.group.visible = false;
 
     this.group.add(this.previewGroup, this.selectedDome.group);
   }
 
-  /** Update the placement preview under the cursor during setup. */
+  private getRingMaterial(colorHex: number): THREE.LineBasicMaterial {
+    let m = this.ringMats.get(colorHex);
+    if (!m) {
+      m = new THREE.LineBasicMaterial({
+        color: colorHex,
+        transparent: true,
+        opacity: 0.35,
+      });
+      this.ringMats.set(colorHex, m);
+    }
+    return m;
+  }
+
+  private getGhost(modelId: string, scale: number): THREE.Group {
+    let rig = this.ghostCache.get(modelId);
+    if (!rig) {
+      rig = buildUnitModelById(modelId, false);
+      rig.root.scale.setScalar(scale);
+      rig.root.visible = false;
+      this.previewGroup.add(rig.root);
+      this.ghostCache.set(modelId, rig);
+    }
+    return rig.root;
+  }
+
   setPreview(
     visible: boolean,
     type: UnitType,
+    variantId: RadarVariantId | InterceptorVariantId,
     pos?: { x: number; y: number; z: number },
-    range = 0,
+    facingRad = 0,
     valid = false,
   ): void {
     this.previewGroup.visible = visible && pos !== undefined;
     if (!this.previewGroup.visible || !pos) return;
 
     this.previewGroup.position.set(pos.x, pos.y, pos.z);
-    this.radarGhost.visible = type === 'radar';
-    this.launcherGhost.visible = type === 'launcher';
 
-    this.previewDome.group.scale.setScalar(range);
-    const color = !valid ? COLOR_INVALID : type === 'radar' ? COLOR_RADAR : COLOR_LAUNCHER;
-    setDomeColor(this.previewDome, color);
+    let modelId: string;
+    let scale: number;
+    let range: number;
+    let fovDeg: number;
+    let colorHex: number;
+
+    if (type === 'radar') {
+      const def = getRadarDef(variantId as RadarVariantId);
+      modelId = def.modelId;
+      scale = def.modelScale;
+      range = def.range;
+      fovDeg = def.fovDeg;
+      colorHex = def.colorHex;
+    } else {
+      const def = getInterceptorDef(variantId as InterceptorVariantId);
+      modelId = def.launcherModelId;
+      scale = def.launcherScale;
+      range = def.range;
+      fovDeg = 360;
+      colorHex = def.colorHex;
+    }
+
+    if (this.activeGhostModelId && this.activeGhostModelId !== modelId) {
+      const prev = this.ghostCache.get(this.activeGhostModelId);
+      if (prev) prev.root.visible = false;
+    }
+    const ghost = this.getGhost(modelId, scale);
+    ghost.visible = true;
+    ghost.rotation.y = -facingRad;
+    this.activeGhostModelId = modelId;
+
+    configureDome(this.previewDome, range, valid ? colorHex : COLOR_INVALID, fovDeg, facingRad);
   }
 
-  /** Show or hide the holographic range dome around a selected placed unit. */
   setSelectedUnit(unit: PlacedUnit | null): void {
     if (!unit) {
       this.selectedDome.group.visible = false;
       return;
     }
+    const colorHex =
+      unit.type === 'radar'
+        ? (unit.radarDef?.colorHex ?? 0x38bdf8)
+        : (unit.interceptorDef?.colorHex ?? 0x4ade80);
     this.selectedDome.group.visible = true;
     this.selectedDome.group.position.set(unit.pos.x, unit.pos.y, unit.pos.z);
-    this.selectedDome.group.scale.setScalar(unit.range);
-    setDomeColor(this.selectedDome, unit.type === 'radar' ? COLOR_RADAR : COLOR_LAUNCHER);
+    configureDome(this.selectedDome, unit.range, colorHex, unit.fovDeg, unit.facingRad);
   }
 
-  /** Sync placed unit meshes and animate radar dishes. */
   sync(world: SimWorld, dtReal: number): void {
     const activeIds = new Set<number>();
-
-    const ringOpacity = world.phase === 'setup' ? 0.35 : 0.14;
-    this.radarRingMat.opacity = ringOpacity;
-    this.launcherRingMat.opacity = ringOpacity;
+    const ringOpacity = world.phase === 'setup' ? 0.38 : 0.16;
+    for (const m of this.ringMats.values()) m.opacity = ringOpacity;
 
     for (const u of world.units) {
       activeIds.add(u.id);
@@ -208,9 +303,9 @@ export class UnitView {
         this.visuals.set(u.id, vis);
       }
 
-      if (vis.dish && !world.paused) {
-        const speed = world.slowMo ? CONFIG.radar.spinSpeed * CONFIG.sim.slowMoScale : CONFIG.radar.spinSpeed;
-        vis.dish.rotation.y += speed * dtReal;
+      if (vis.spinner && vis.spinSpeed > 0 && !world.paused) {
+        const speed = world.slowMo ? vis.spinSpeed * CONFIG.sim.slowMoScale : vis.spinSpeed;
+        vis.spinner.rotation.y += speed * dtReal;
       }
     }
 
@@ -226,24 +321,46 @@ export class UnitView {
     const root = new THREE.Group();
     root.position.set(u.pos.x, u.pos.y, u.pos.z);
 
-    const model = u.type === 'radar' ? buildRadarModel(true) : buildLauncherModel(true);
-    model.scale.setScalar(u.type === 'radar' ? CONFIG.radar.modelScale : CONFIG.launcher.modelScale);
-    const ring = new THREE.LineLoop(
-      getUnitRingGeometry(),
-      u.type === 'radar' ? this.radarRingMat : this.launcherRingMat,
-    );
+    let modelId: string;
+    let scale: number;
+    let colorHex: number;
+    let spinSpeed = 0;
+
+    if (u.type === 'radar' && u.radarDef) {
+      modelId = u.radarDef.modelId;
+      scale = u.radarDef.modelScale;
+      colorHex = u.radarDef.colorHex;
+      spinSpeed = u.radarDef.spinSpeed;
+    } else if (u.interceptorDef) {
+      modelId = u.interceptorDef.launcherModelId;
+      scale = u.interceptorDef.launcherScale;
+      colorHex = u.interceptorDef.colorHex;
+    } else {
+      modelId = 'launcher-long';
+      scale = 1.5;
+      colorHex = 0x38bdf8;
+    }
+
+    const built = buildUnitModelById(modelId, true);
+    built.root.scale.setScalar(scale);
+    built.root.rotation.y = -u.facingRad;
+
+    const ring = new THREE.Line(getSectorRingGeometry(u.fovDeg), this.getRingMaterial(colorHex));
     ring.scale.setScalar(u.range);
     ring.position.y = 0.35;
+    ring.rotation.y = -u.facingRad;
 
-    root.add(model, ring);
+    root.add(built.root, ring);
     this.group.add(root);
 
     return {
       id: u.id,
       type: u.type,
+      variantId: u.variantId,
       root,
       ring,
-      dish: model.userData.dish as THREE.Object3D | undefined,
+      spinner: built.spinner,
+      spinSpeed,
     };
   }
 }

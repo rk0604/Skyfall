@@ -1,6 +1,15 @@
 import { CONFIG } from '../config';
+import {
+  getInterceptorDef,
+  getRadarDef,
+  INTERCEPTOR_CATALOG,
+  type InterceptorDef,
+  type InterceptorVariantId,
+  type RadarDef,
+  type RadarVariantId,
+} from './catalog';
 import { sweptSphereHit } from './collision';
-import { hasLineOfSight } from './los';
+import { hasRadarDetection } from './los';
 import { createWave, sampleRoute, type Missile } from './missiles';
 import { heightAt, type Terrain } from './terrain';
 import {
@@ -24,18 +33,27 @@ export type ExplosionKind = 'intercept' | 'city' | 'dud';
 export interface PlacedUnit {
   readonly id: number;
   readonly type: UnitType;
+  /** Data-driven variant ID (RadarVariantId for radars, InterceptorVariantId for launchers). */
+  readonly variantId: RadarVariantId | InterceptorVariantId;
+  readonly radarDef?: RadarDef;
+  readonly interceptorDef?: InterceptorDef;
   /** Ground base position (y = terrain surface height). */
   readonly pos: Vec3;
   /** Eye / dish position for radars, or launch tube position for launchers. */
   readonly eyePos: Vec3;
   readonly range: number;
   readonly cost: number;
+  /** Horizontal facing angle in radians (0 = North / -Z). Used by narrow-FOV radars. */
+  readonly facingRad: number;
+  readonly fovDeg: number;
   ammo: number;
   readonly maxAmmo: number;
 }
 
 export interface Interceptor {
   readonly id: number;
+  readonly variantId: InterceptorVariantId;
+  readonly def: InterceptorDef;
   readonly launcherId: number;
   readonly targetMissileId: number;
   status: InterceptorStatus;
@@ -65,10 +83,12 @@ export interface SimWorld {
   budget: number;
   units: PlacedUnit[];
   nextUnitId: number;
+  /** Active interceptor variant selected with keys 1-3 for manual firing. */
+  selectedInterceptor: InterceptorVariantId;
   time: number;
   paused: boolean;
   slowMo: boolean;
-  /** When true, launchers automatically fire at tracked missiles entering range. */
+  /** When true, launchers automatically fire at tracked real threats entering range. */
   autoFire: boolean;
   autoFireTimer: number;
   missiles: Missile[];
@@ -87,6 +107,7 @@ export function createWorld(terrain: Terrain): SimWorld {
     budget: CONFIG.economy.startingBudget,
     units: [],
     nextUnitId: 1,
+    selectedInterceptor: 'long',
     time: 0,
     paused: false,
     slowMo: false,
@@ -102,26 +123,45 @@ export function createWorld(terrain: Terrain): SimWorld {
   };
 }
 
-export function unitCost(type: UnitType): number {
-  return type === 'radar' ? CONFIG.radar.cost : CONFIG.launcher.cost;
+export function unitCost(
+  type: UnitType,
+  variantId?: RadarVariantId | InterceptorVariantId,
+): number {
+  if (type === 'radar') return getRadarDef((variantId as RadarVariantId) ?? 'search').cost;
+  return getInterceptorDef((variantId as InterceptorVariantId) ?? 'long').cost;
 }
 
-export function unitRange(type: UnitType): number {
-  return type === 'radar' ? CONFIG.radar.range : CONFIG.launcher.range;
+export function unitRange(
+  type: UnitType,
+  variantId?: RadarVariantId | InterceptorVariantId,
+): number {
+  if (type === 'radar') return getRadarDef((variantId as RadarVariantId) ?? 'search').range;
+  return getInterceptorDef((variantId as InterceptorVariantId) ?? 'long').range;
 }
 
 export function cityHealth(world: SimWorld): number {
   return Math.max(0, CONFIG.city.maxHealth - world.cityHits);
 }
 
+/**
+ * Validate placement. For radars, since the player picks ONE radar before the
+ * wave, replacing an existing radar refunds its cost before checking budget
+ * and ignores spacing against the radar being replaced.
+ */
 export function canPlaceUnit(
   world: SimWorld,
   type: UnitType,
   x: number,
   z: number,
+  variantId?: RadarVariantId | InterceptorVariantId,
 ): { ok: boolean; reason?: string } {
   if (world.phase !== 'setup') return { ok: false, reason: 'Placements locked during wave' };
-  if (world.budget < unitCost(type)) return { ok: false, reason: 'Not enough budget' };
+
+  const cost = unitCost(type, variantId);
+  const existingRadar = type === 'radar' ? world.units.find((u) => u.type === 'radar') : undefined;
+  const effectiveBudget = world.budget + (existingRadar ? existingRadar.cost : 0);
+
+  if (effectiveBudget < cost) return { ok: false, reason: 'Not enough budget' };
   if (x < 2 || z < 2 || x > world.terrain.width - 2 || z > world.terrain.depth - 2) {
     return { ok: false, reason: 'Out of bounds' };
   }
@@ -132,6 +172,7 @@ export function canPlaceUnit(
   }
 
   for (const u of world.units) {
+    if (existingRadar && u.id === existingRadar.id) continue;
     if (Math.hypot(x - u.pos.x, z - u.pos.z) < CONFIG.economy.minUnitSpacing) {
       return { ok: false, reason: 'Too close to another unit' };
     }
@@ -140,29 +181,66 @@ export function canPlaceUnit(
   return { ok: true };
 }
 
-export function placeUnit(world: SimWorld, type: UnitType, x: number, z: number): PlacedUnit | null {
-  const check = canPlaceUnit(world, type, x, z);
+export function placeUnit(
+  world: SimWorld,
+  type: UnitType,
+  x: number,
+  z: number,
+  variantId?: RadarVariantId | InterceptorVariantId,
+  facingRad = 0,
+): PlacedUnit | null {
+  const check = canPlaceUnit(world, type, x, z, variantId);
   if (!check.ok) return null;
 
   const groundY = heightAt(world.terrain, x, z);
-  const cost = unitCost(type);
-  const range = unitRange(type);
-  const eyeOffset = type === 'radar' ? CONFIG.radar.dishHeight : 3.2;
-  const maxAmmo = type === 'launcher' ? CONFIG.launcher.ammoPerLauncher : 0;
 
+  if (type === 'radar') {
+    // One radar per round: replace any existing radar and refund its cost first.
+    const existingIdx = world.units.findIndex((u) => u.type === 'radar');
+    if (existingIdx !== -1) {
+      world.budget += world.units[existingIdx].cost;
+      world.units.splice(existingIdx, 1);
+    }
+
+    const rId = (variantId as RadarVariantId) ?? 'search';
+    const def = getRadarDef(rId);
+    const unit: PlacedUnit = {
+      id: world.nextUnitId++,
+      type: 'radar',
+      variantId: rId,
+      radarDef: def,
+      pos: vec3(x, groundY, z),
+      eyePos: vec3(x, groundY + def.dishHeight, z),
+      range: def.range,
+      cost: def.cost,
+      facingRad,
+      fovDeg: def.fovDeg,
+      ammo: 0,
+      maxAmmo: 0,
+    };
+    world.units.push(unit);
+    world.budget -= def.cost;
+    return unit;
+  }
+
+  const icId = (variantId as InterceptorVariantId) ?? 'long';
+  const def = getInterceptorDef(icId);
   const unit: PlacedUnit = {
     id: world.nextUnitId++,
-    type,
+    type: 'launcher',
+    variantId: icId,
+    interceptorDef: def,
     pos: vec3(x, groundY, z),
-    eyePos: vec3(x, groundY + eyeOffset, z),
-    range,
-    cost,
-    ammo: maxAmmo,
-    maxAmmo,
+    eyePos: vec3(x, groundY + 3.4, z),
+    range: def.range,
+    cost: def.cost,
+    facingRad: 0,
+    fovDeg: 360,
+    ammo: def.ammoPerLauncher,
+    maxAmmo: def.ammoPerLauncher,
   };
-
   world.units.push(unit);
-  world.budget -= cost;
+  world.budget -= def.cost;
   return unit;
 }
 
@@ -187,6 +265,11 @@ export function startWave(world: SimWorld): boolean {
   world.explosions = [];
   for (const u of world.units) {
     if (u.type === 'launcher') u.ammo = u.maxAmmo;
+  }
+  // Ensure selectedInterceptor defaults to a variant the player actually brought.
+  if (ammoRemainingByVariant(world, world.selectedInterceptor) === 0) {
+    const available = INTERCEPTOR_CATALOG.find((ic) => ammoRemainingByVariant(world, ic.id) > 0);
+    if (available) world.selectedInterceptor = available.id;
   }
   return true;
 }
@@ -217,18 +300,41 @@ export function totalAmmoRemaining(world: SimWorld): number {
   return sum;
 }
 
-/** Check whether any placed radar currently has clear line of sight to `pos`. */
-export function isPositionTracked(world: SimWorld, pos: Vec3): boolean {
+/** Interceptors remaining for a specific interceptor variant. */
+export function ammoRemainingByVariant(world: SimWorld, variantId: InterceptorVariantId): number {
+  let sum = 0;
   for (const u of world.units) {
-    if (u.type !== 'radar') continue;
-    if (hasLineOfSight(world.terrain, u.eyePos, pos, u.range)) {
-      return true;
-    }
+    if (u.type === 'launcher' && u.variantId === variantId) sum += u.ammo;
   }
-  return false;
+  return sum;
 }
 
-/** Returns true if a flying interceptor is already chasing `missileId`. */
+/** Evaluate radar detection against `pos`, returning best scan interval and decoy reveal speed. */
+function evaluateRadarTracking(
+  world: SimWorld,
+  pos: Vec3,
+): { tracked: boolean; scanIntervalSec: number; decoyRevealMult: number } {
+  let tracked = false;
+  let bestScan = Infinity;
+  let bestReveal = 0;
+
+  for (const u of world.units) {
+    if (u.type !== 'radar' || !u.radarDef) continue;
+    if (hasRadarDetection(world.terrain, u.eyePos, pos, u.range, u.facingRad, u.fovDeg)) {
+      tracked = true;
+      if (u.radarDef.scanIntervalSec < bestScan) bestScan = u.radarDef.scanIntervalSec;
+      if (u.radarDef.decoyRevealMult > bestReveal) bestReveal = u.radarDef.decoyRevealMult;
+    }
+  }
+
+  return { tracked, scanIntervalSec: bestScan, decoyRevealMult: bestReveal };
+}
+
+/** Check whether any placed radar currently detects `pos`. */
+export function isPositionTracked(world: SimWorld, pos: Vec3): boolean {
+  return evaluateRadarTracking(world, pos).tracked;
+}
+
 function hasActiveInterceptorFor(world: SimWorld, missileId: number): boolean {
   return world.interceptors.some(
     (ic) => ic.status === 'flying' && ic.targetMissileId === missileId,
@@ -236,12 +342,14 @@ function hasActiveInterceptorFor(world: SimWorld, missileId: number): boolean {
 }
 
 /**
- * Fire an interceptor at a tracked missile from the closest placed launcher
- * that has ammo and is within range of the missile.
+ * Fire an interceptor at a tracked missile.
+ * If `preferredVariant` is supplied, fires from the closest eligible launcher of
+ * that type (respecting range & altitude ceiling).
  */
 export function fireInterceptor(
   world: SimWorld,
   missileId: number,
+  preferredVariant?: InterceptorVariantId,
 ): { ok: boolean; interceptor?: Interceptor; reason?: string } {
   if (world.phase !== 'wave') return { ok: false, reason: 'Wave not active' };
 
@@ -250,45 +358,64 @@ export function fireInterceptor(
     return { ok: false, reason: 'Target not tracked' };
   }
 
+  const targetPos = target.reportedPos;
   let bestLauncher: PlacedUnit | null = null;
   let bestDistSq = Infinity;
+  let anyMatchingType = false;
   let anyHasAmmo = false;
+  let blockedByAlt = false;
 
   for (const u of world.units) {
-    if (u.type !== 'launcher') continue;
+    if (u.type !== 'launcher' || !u.interceptorDef) continue;
+    if (preferredVariant && u.variantId !== preferredVariant) continue;
+    anyMatchingType = true;
     if (u.ammo <= 0) continue;
     anyHasAmmo = true;
-    const dSq = distSqVec3(u.eyePos, target.pos);
+    if (targetPos.y > u.interceptorDef.maxAltitude) {
+      blockedByAlt = true;
+      continue;
+    }
+    const dSq = distSqVec3(u.eyePos, targetPos);
     if (dSq <= u.range * u.range && dSq < bestDistSq) {
       bestDistSq = dSq;
       bestLauncher = u;
     }
   }
 
-  if (!bestLauncher) {
-    return {
-      ok: false,
-      reason: anyHasAmmo ? 'Target out of launcher range' : 'No interceptors left',
-    };
+  if (!bestLauncher || !bestLauncher.interceptorDef) {
+    const label = preferredVariant ? getInterceptorDef(preferredVariant).shortName : 'Interceptor';
+    if (!anyMatchingType) return { ok: false, reason: `No ${label} launcher placed` };
+    if (!anyHasAmmo) return { ok: false, reason: `No ${label} interceptors left` };
+    if (blockedByAlt) {
+      const maxAlt = preferredVariant ? getInterceptorDef(preferredVariant).maxAltitude : 0;
+      return { ok: false, reason: `Target too high for ${label} (max ${maxAlt}m)` };
+    }
+    return { ok: false, reason: `Target out of ${label} range` };
   }
 
+  const def = bestLauncher.interceptorDef;
   bestLauncher.ammo -= 1;
   world.interceptorsFired += 1;
+
   const startPos = cloneVec3(bestLauncher.eyePos);
-  const toTarget = normalizeVec3(subVec3(target.pos, startPos));
-  const launchDir = normalizeVec3(vec3(toTarget.x, Math.max(0.45, toTarget.y + 0.35), toTarget.z));
+  const toTarget = normalizeVec3(subVec3(targetPos, startPos));
+  // Steep loft for high-altitude systems, angled boost for lower-tier batteries.
+  const minUp = def.maxAltitude >= 60 ? 0.72 : 0.45;
+  const launchDir = normalizeVec3(vec3(toTarget.x, Math.max(minUp, toTarget.y + 0.35), toTarget.z));
 
   const interceptor: Interceptor = {
     id: world.nextInterceptorId++,
+    variantId: def.id,
+    def,
     launcherId: bestLauncher.id,
     targetMissileId: target.id,
     status: 'flying',
     pos: cloneVec3(startPos),
     prevPos: cloneVec3(startPos),
     dir: launchDir,
-    speed: CONFIG.interceptors.speed,
+    speed: def.speed,
     age: 0,
-    lastKnownPos: cloneVec3(target.pos),
+    lastKnownPos: cloneVec3(targetPos),
     trackingTarget: true,
     history: [cloneVec3(startPos)],
   };
@@ -306,7 +433,6 @@ function pushExplosion(world: SimWorld, pos: Vec3, kind: ExplosionKind): void {
   });
 }
 
-/** Rotate unit direction `cur` toward unit direction `desired` by at most `maxAngle` rad. */
 function steerDirection(cur: Vec3, desired: Vec3, maxAngle: number): Vec3 {
   const d = Math.max(-1, Math.min(1, dotVec3(cur, desired)));
   const angle = Math.acos(d);
@@ -320,7 +446,10 @@ function steerDirection(cur: Vec3, desired: Vec3, maxAngle: number): Vec3 {
   return normalizeVec3(addVec3(scaleVec3(cur, w0), scaleVec3(desired, w1)));
 }
 
-/** Automated engagement: pick the highest-priority tracked missile not yet engaged. */
+/**
+ * Automated engagement: ignores revealed decoys and picks the cheapest
+ * interceptor variant in range & altitude envelope for the closest threat.
+ */
 function runAutoFire(world: SimWorld, dt: number): void {
   if (!world.autoFire) return;
   if (world.autoFireTimer > 0) {
@@ -329,20 +458,30 @@ function runAutoFire(world: SimWorld, dt: number): void {
   }
 
   const city = CONFIG.city;
-  // Sort tracked, unengaged missiles by proximity to the city (closest threat first).
   const candidates = world.missiles
-    .filter((m) => m.status === 'flying' && m.tracked && !hasActiveInterceptorFor(world, m.id))
+    .filter(
+      (m) =>
+        m.status === 'flying' &&
+        m.tracked &&
+        !m.revealedDecoy &&
+        !hasActiveInterceptorFor(world, m.id),
+    )
     .sort((a, b) => {
-      const da = (a.pos.x - city.x) ** 2 + (a.pos.z - city.z) ** 2;
-      const db = (b.pos.x - city.x) ** 2 + (b.pos.z - city.z) ** 2;
+      const da = (a.reportedPos.x - city.x) ** 2 + (a.reportedPos.z - city.z) ** 2;
+      const db = (b.reportedPos.x - city.x) ** 2 + (b.reportedPos.z - city.z) ** 2;
       return da - db;
     });
 
+  // Prefer cheapest interceptor variant first so THAAD isn't wasted on low cruise missiles.
+  const variantsByCost = [...INTERCEPTOR_CATALOG].sort((a, b) => a.cost - b.cost);
+
   for (const m of candidates) {
-    const res = fireInterceptor(world, m.id);
-    if (res.ok) {
-      world.autoFireTimer = CONFIG.interceptors.autoFireCooldown;
-      break;
+    for (const icDef of variantsByCost) {
+      const res = fireInterceptor(world, m.id, icDef.id);
+      if (res.ok) {
+        world.autoFireTimer = CONFIG.interceptors.autoFireCooldown;
+        return;
+      }
     }
   }
 }
@@ -354,7 +493,7 @@ export function stepWorld(world: SimWorld, dt: number): void {
 
   const city = CONFIG.city;
 
-  // 1. Advance incoming missiles.
+  // 1. Advance incoming threats & evaluate radar tracking / scan updates / decoy reveal.
   for (const m of world.missiles) {
     if (m.status === 'impacted' || m.status === 'destroyed') {
       m.tracked = false;
@@ -368,49 +507,63 @@ export function stepWorld(world: SimWorld, dt: number): void {
         m.pos = cloneVec3(s.pos);
         m.prevPos = cloneVec3(s.pos);
         m.dir = cloneVec3(s.dir);
-        m.tracked = isPositionTracked(world, m.pos);
+        m.reportedPos = cloneVec3(s.pos);
+        m.prevReportedPos = cloneVec3(s.pos);
+        const det = evaluateRadarTracking(world, m.pos);
+        m.tracked = det.tracked;
+        if (det.tracked) m.lastScanTime = world.time;
       }
       continue;
     }
 
     m.prevPos = cloneVec3(m.pos);
+    m.prevReportedPos = cloneVec3(m.reportedPos);
     m.distance += m.speed * dt;
 
-    if (m.distance >= m.route.totalLength) {
-      const end = sampleRoute(m.route, m.route.totalLength);
-      m.pos = end.pos;
-      m.dir = end.dir;
-      m.status = 'impacted';
-      m.tracked = false;
-      world.cityHits += 1;
-      pushExplosion(world, m.pos, 'city');
-      continue;
-    }
-
-    const s = sampleRoute(m.route, m.distance);
+    const reachedEnd = m.distance >= m.route.totalLength;
+    const s = sampleRoute(m.route, Math.min(m.distance, m.route.totalLength));
     m.pos = s.pos;
     m.dir = s.dir;
 
     const dx = m.pos.x - city.x;
     const dz = m.pos.z - city.z;
     const dy = m.pos.y - CONFIG.missiles.targetY;
-    if (dx * dx + dy * dy + dz * dz <= city.hitRadius * city.hitRadius * 0.25) {
+    const hitCity =
+      reachedEnd || dx * dx + dy * dy + dz * dz <= city.hitRadius * city.hitRadius * 0.25;
+
+    if (hitCity) {
       m.status = 'impacted';
       m.tracked = false;
-      world.cityHits += 1;
-      pushExplosion(world, m.pos, 'city');
+      if (m.def.damage > 0) {
+        world.cityHits += m.def.damage;
+        pushExplosion(world, m.pos, 'city');
+      } else {
+        // Decoy fizzles harmlessly over the city.
+        pushExplosion(world, m.pos, 'dud');
+      }
       continue;
     }
 
-    m.tracked = isPositionTracked(world, m.pos);
+    const wasTracked = m.tracked;
+    const det = evaluateRadarTracking(world, m.pos);
+    m.tracked = det.tracked;
+
+    if (det.tracked) {
+      if (!wasTracked || world.time - m.lastScanTime >= det.scanIntervalSec) {
+        m.reportedPos = cloneVec3(m.pos);
+        m.lastScanTime = world.time;
+      }
+      m.trackAccumSec += dt * det.decoyRevealMult;
+      if (m.def.isDecoy && !m.revealedDecoy && m.trackAccumSec >= m.def.revealTrackTime) {
+        m.revealedDecoy = true;
+      }
+    }
   }
 
   // 2. Automated engagement (when enabled).
   runAutoFire(world, dt);
 
-  // 3. Advance interceptors & run swept hit detection.
-  const combinedRadius = CONFIG.interceptors.hitRadius + CONFIG.missiles.hitRadius;
-  const maxTurn = CONFIG.interceptors.turnRateRad * dt;
+  // 3. Advance interceptors & run swept hit detection using per-variant stats.
   const maxTrail = CONFIG.interceptors.trailPoints;
 
   for (const ic of world.interceptors) {
@@ -421,7 +574,14 @@ export function stepWorld(world: SimWorld, dt: number): void {
 
     const target = world.missiles.find((m) => m.id === ic.targetMissileId);
     if (target && target.status === 'flying' && target.tracked) {
-      ic.lastKnownPos = cloneVec3(target.pos);
+      // Extrapolate from last radar sweep along reported heading (accurate on steady targets,
+      // slightly degraded on weaving gliders when tracked only by a slow Search radar).
+      const ageSinceScan = Math.max(0, world.time - target.lastScanTime);
+      const predicted = addVec3(
+        target.reportedPos,
+        scaleVec3(target.dir, target.speed * ageSinceScan),
+      );
+      ic.lastKnownPos = predicted;
       ic.trackingTarget = true;
     } else {
       ic.trackingTarget = false;
@@ -431,11 +591,10 @@ export function stepWorld(world: SimWorld, dt: number): void {
     const distToGoal = distVec3(ic.pos, ic.lastKnownPos);
     if (distToGoal > 1e-4) {
       const desiredDir = normalizeVec3(toGoal);
-      ic.dir = steerDirection(ic.dir, desiredDir, maxTurn);
+      ic.dir = steerDirection(ic.dir, desiredDir, ic.def.turnRateRad * dt);
     }
 
     ic.pos = addVec3(ic.pos, scaleVec3(ic.dir, ic.speed * dt));
-
     ic.history.push(cloneVec3(ic.pos));
     if (ic.history.length > maxTrail) {
       ic.history.shift();
@@ -445,6 +604,7 @@ export function stepWorld(world: SimWorld, dt: number): void {
     let hitPoint: Vec3 | null = null;
     for (const m of world.missiles) {
       if (m.status !== 'flying') continue;
+      const combinedRadius = ic.def.hitRadius + m.def.hitRadius;
       const res = sweptSphereHit(ic.prevPos, ic.pos, m.prevPos, m.pos, combinedRadius);
       if (res.hit) {
         hitMissile = m;
@@ -458,7 +618,7 @@ export function stepWorld(world: SimWorld, dt: number): void {
       hitMissile.tracked = false;
       ic.status = 'detonated';
       ic.pos = cloneVec3(hitPoint);
-      pushExplosion(world, hitPoint, 'intercept');
+      pushExplosion(world, hitPoint, hitMissile.def.isDecoy ? 'dud' : 'intercept');
       continue;
     }
 
@@ -466,7 +626,7 @@ export function stepWorld(world: SimWorld, dt: number): void {
       !ic.trackingTarget &&
       distVec3(ic.pos, ic.lastKnownPos) <= CONFIG.interceptors.lastKnownArriveRadius;
 
-    if (ic.age >= CONFIG.interceptors.maxFlightTime || arrivedAtLastKnown) {
+    if (ic.age >= ic.def.maxFlightTime || arrivedAtLastKnown) {
       ic.status = 'expired';
       pushExplosion(world, ic.pos, 'dud');
     }
@@ -479,14 +639,13 @@ export function stepWorld(world: SimWorld, dt: number): void {
     world.phase = 'won';
   }
 
-  // Prune finished explosions older than their render duration.
   const keepAfter = world.time - CONFIG.explosions.duration - 0.5;
   if (world.explosions.length > 0) {
     world.explosions = world.explosions.filter((e) => e.createdAt >= keepAfter);
   }
 }
 
-/** Returns true when all missiles in the wave have either impacted or been destroyed. */
+/** Returns true when all threats in the wave have either impacted or been destroyed. */
 export function isWaveComplete(world: SimWorld): boolean {
   return world.missiles.every((m) => m.status === 'impacted' || m.status === 'destroyed');
 }

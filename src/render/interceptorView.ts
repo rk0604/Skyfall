@@ -2,12 +2,14 @@ import * as THREE from 'three';
 import { CONFIG } from '../config';
 import { mulberry32 } from '../sim/rng';
 import type { ExplosionKind, Interceptor, SimWorld } from '../sim/world';
-import { buildInterceptorModel } from './voxelModels';
+import { getInterceptorGeometry, getSharedUnitMaterial } from './modelRegistry';
 
 interface InterceptorSlot {
-  readonly mesh: THREE.Group;
+  readonly mesh: THREE.Mesh;
   readonly trail: THREE.Line;
   readonly trailPositions: Float32Array;
+  readonly trailMat: THREE.LineBasicMaterial;
+  currentModelId: string;
 }
 
 interface DebrisPreset {
@@ -39,7 +41,6 @@ const FLASH_COLORS: Record<ExplosionKind, THREE.Color> = {
   dud: new THREE.Color(0xbae6fd),
 };
 
-// Precomputed deterministic debris burst templates (zero runtime allocations).
 const DEBRIS_TEMPLATES: DebrisPreset[][] = Array.from({ length: 8 }, (_, variant) => {
   const rand = mulberry32((variant + 1) * 7919 + 13);
   const list: DebrisPreset[] = [];
@@ -61,31 +62,13 @@ const DEBRIS_TEMPLATES: DebrisPreset[][] = Array.from({ length: 8 }, (_, variant
   return list;
 });
 
-function createSharedInterceptorTrailColors(): THREE.BufferAttribute {
-  const count = IC.trailPoints;
-  const trailColors = new Float32Array(count * 3);
-  const head = new THREE.Color(0x38bdf8);
-  const tail = new THREE.Color(0xe0f2fe);
-  const tmp = new THREE.Color();
-  for (let i = 0; i < count; i++) {
-    const t = i / (count - 1);
-    tmp.copy(head).lerp(tail, t);
-    trailColors[i * 3] = tmp.r;
-    trailColors[i * 3 + 1] = tmp.g;
-    trailColors[i * 3 + 2] = tmp.b;
-  }
-  return new THREE.BufferAttribute(trailColors, 3);
-}
-
 /**
- * Pooled renderer for SAM interceptors, trails, and instanced voxel explosions.
- * Uses 2 InstancedMeshes total for all active explosions — zero allocations
- * per frame and zero GPU memory leaks across resets.
+ * Pooled renderer for all interceptor variants, variant-tinted exhaust trails,
+ * and 2-draw-call instanced voxel explosions.
  */
 export class InterceptorView {
   readonly group = new THREE.Group();
   private readonly icPool: InterceptorSlot[] = [];
-  private readonly trailMat: THREE.LineBasicMaterial;
   private readonly flashMesh: THREE.InstancedMesh;
   private readonly debrisMesh: THREE.InstancedMesh;
   private readonly lookTarget = new THREE.Vector3();
@@ -94,31 +77,31 @@ export class InterceptorView {
   constructor() {
     this.group.name = 'interceptors';
 
-    const sharedColors = createSharedInterceptorTrailColors();
-    this.trailMat = new THREE.LineBasicMaterial({
-      vertexColors: true,
-      transparent: true,
-      opacity: 0.9,
-    });
+    const defaultGeom = getInterceptorGeometry('ic-long');
+    const sharedMat = getSharedUnitMaterial();
 
     for (let i = 0; i < IC_POOL_SIZE; i++) {
-      const mesh = buildInterceptorModel();
-      mesh.scale.setScalar(IC.modelScale);
+      const mesh = new THREE.Mesh(defaultGeom, sharedMat);
+      mesh.castShadow = false;
+      mesh.receiveShadow = false;
       mesh.visible = false;
 
       const trailPositions = new Float32Array(IC.trailPoints * 3);
       const trailGeom = new THREE.BufferGeometry();
       trailGeom.setAttribute('position', new THREE.BufferAttribute(trailPositions, 3));
-      trailGeom.setAttribute('color', sharedColors);
-      const trail = new THREE.Line(trailGeom, this.trailMat);
+      const trailMat = new THREE.LineBasicMaterial({
+        color: 0x38bdf8,
+        transparent: true,
+        opacity: 0.9,
+      });
+      const trail = new THREE.Line(trailGeom, trailMat);
       trail.frustumCulled = false;
       trail.visible = false;
 
       this.group.add(mesh, trail);
-      this.icPool.push({ mesh, trail, trailPositions });
+      this.icPool.push({ mesh, trail, trailPositions, trailMat, currentModelId: 'ic-long' });
     }
 
-    // Pooled instanced explosion core flashes (1 draw call)
     const flashGeom = new THREE.SphereGeometry(1, 10, 8);
     const flashMat = new THREE.MeshBasicMaterial({
       color: 0xffffff,
@@ -130,7 +113,6 @@ export class InterceptorView {
     this.flashMesh.frustumCulled = false;
     this.flashMesh.count = 0;
 
-    // Pooled instanced voxel explosion debris cubes (1 draw call)
     const debrisGeom = new THREE.BoxGeometry(1, 1, 1);
     const debrisMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
     this.debrisMesh = new THREE.InstancedMesh(debrisGeom, debrisMat, MAX_DEBRIS);
@@ -155,6 +137,13 @@ export class InterceptorView {
       const slot = this.icPool[used++];
       slot.mesh.visible = true;
       slot.trail.visible = true;
+
+      if (slot.currentModelId !== ic.def.modelId) {
+        slot.mesh.geometry = getInterceptorGeometry(ic.def.modelId);
+        slot.currentModelId = ic.def.modelId;
+      }
+      slot.mesh.scale.setScalar(ic.def.modelScale);
+      slot.trailMat.color.setHex(ic.def.trailHeadHex);
 
       const x = ic.prevPos.x + (ic.pos.x - ic.prevPos.x) * alpha;
       const y = ic.prevPos.y + (ic.pos.y - ic.prevPos.y) * alpha;
@@ -204,7 +193,6 @@ export class InterceptorView {
       const t = age / EX.duration;
       const easeOut = 1 - (1 - t) * (1 - t);
 
-      // Core flash sphere (visible during first half of explosion)
       if (t < 0.5 && flashCount < MAX_EXPLOSIONS) {
         const maxFlash = ex.kind === 'city' ? 5.5 : ex.kind === 'intercept' ? 4.2 : 2.0;
         const flashScale = (0.6 + maxFlash * Math.min(1, t * 2.4)) * (1 - t * 1.9);
@@ -219,7 +207,6 @@ export class InterceptorView {
         }
       }
 
-      // Bursting voxel debris cubes
       const template = DEBRIS_TEMPLATES[ex.id % DEBRIS_TEMPLATES.length];
       const palette = PALETTES[ex.kind];
       const count = ex.kind === 'dud' ? Math.floor(EX.particleCount / 2) : EX.particleCount;
@@ -259,9 +246,9 @@ export class InterceptorView {
   }
 
   dispose(): void {
-    this.trailMat.dispose();
     for (const slot of this.icPool) {
       slot.trail.geometry.dispose();
+      slot.trailMat.dispose();
     }
     this.flashMesh.geometry.dispose();
     (this.flashMesh.material as THREE.Material).dispose();

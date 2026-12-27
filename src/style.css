@@ -185,12 +185,27 @@ body {
   transform: translateX(-50%);
   display: flex;
   align-items: center;
-  gap: 8px;
+  flex-wrap: wrap;
+  justify-content: center;
+  max-width: calc(100vw - 24px);
+  gap: 6px;
   padding: 8px 12px;
   border-radius: 10px;
   background: rgba(16, 21, 31, 0.92);
   border: 1px solid rgba(255, 255, 255, 0.16);
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+}
+
+.bar-group-label {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  opacity: 0.65;
+  margin-left: 4px;
+}
+
+.decoy-title {
+  color: #fbbf24;
 }
 
 .budget-pill {

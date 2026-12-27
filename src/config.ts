@@ -139,7 +139,7 @@ export const CONFIG = {
   },
 
   missiles: {
-    count: 6,
+    count: 8,
     /** Base cruise speed in voxels per second (individual profiles scale around this). */
     speed: 22,
     /** Base cruise altitude (world y) — low enough for ridge & valley hills to hide them. */
@@ -149,8 +149,8 @@ export const CONFIG = {
     /** Seed for deterministic spawn order & timing. */
     spawnSeed: 2026,
     firstSpawnDelay: 1.0,
-    spawnIntervalMin: 2.2,
-    spawnIntervalMax: 3.6,
+    spawnIntervalMin: 2.0,
+    spawnIntervalMax: 3.4,
     /** Distance from city at which a missile begins diving into the city. */
     diveStartDistance: 24,
     /** Target altitude inside the city buildings. */
@@ -164,49 +164,215 @@ export const CONFIG = {
   },
 
   economy: {
-    startingBudget: 350,
+    startingBudget: 400,
     /** Minimum horizontal spacing between placed units. */
     minUnitSpacing: 7,
     /** Extra clearance around the city plateau where units cannot be placed. */
     cityNoBuildPadding: 4,
   },
 
+  /** Data-driven radar variants (tunable stats). */
+  radars: {
+    search: {
+      name: 'Long-Range Search',
+      shortName: 'Search',
+      modelId: 'radar-search',
+      cost: 110,
+      range: 108,
+      dishHeight: 7.5,
+      fovDeg: 360,
+      scanIntervalSec: 0.42,
+      decoyRevealMult: 1.0,
+      spinSpeed: 1.1,
+      modelScale: 1.45,
+      colorHex: 0x38bdf8,
+    },
+    'fire-control': {
+      name: 'Fire Control',
+      shortName: 'Fire Ctrl',
+      modelId: 'radar-fire-control',
+      cost: 100,
+      range: 92,
+      dishHeight: 9.0,
+      fovDeg: 105,
+      scanIntervalSec: 0.05,
+      decoyRevealMult: 2.2,
+      spinSpeed: 0.0,
+      modelScale: 1.45,
+      colorHex: 0x60a5fa,
+    },
+    mobile: {
+      name: 'Mobile Radar',
+      shortName: 'Mobile',
+      modelId: 'radar-mobile',
+      cost: 60,
+      range: 68,
+      dishHeight: 5.5,
+      fovDeg: 360,
+      scanIntervalSec: 0.22,
+      decoyRevealMult: 1.25,
+      spinSpeed: 2.6,
+      modelScale: 1.35,
+      colorHex: 0x22d3ee,
+    },
+  },
+
+  /** Data-driven threat variants (tunable stats). */
+  threats: {
+    ballistic: {
+      name: 'Ballistic',
+      modelId: 'threat-ballistic',
+      speed: 28,
+      baseAlt: 15,
+      arcPeak: 36,
+      verticalAmp: 0.6,
+      verticalCycles: 1.0,
+      lateralAmp: 1.0,
+      lateralCycles: 1.0,
+      hitRadius: 2.3,
+      damage: 1,
+      isDecoy: false,
+      revealTrackTime: 0,
+      modelScale: 1.75,
+      trailHeadHex: 0xff6b35,
+    },
+    cruise: {
+      name: 'Cruise',
+      modelId: 'threat-cruise',
+      speed: 21,
+      baseAlt: 11.2,
+      arcPeak: 0,
+      verticalAmp: 2.0,
+      verticalCycles: 3.5,
+      lateralAmp: 2.4,
+      lateralCycles: 3.0,
+      hitRadius: 2.2,
+      damage: 1,
+      isDecoy: false,
+      revealTrackTime: 0,
+      modelScale: 1.6,
+      trailHeadHex: 0xffb703,
+    },
+    hypersonic: {
+      name: 'Hypersonic Glider',
+      modelId: 'threat-hypersonic',
+      speed: 26.5,
+      baseAlt: 14.0,
+      arcPeak: 3.0,
+      verticalAmp: 4.4,
+      verticalCycles: 3.2,
+      lateralAmp: 3.3,
+      lateralCycles: 2.8,
+      hitRadius: 2.1,
+      damage: 1,
+      isDecoy: false,
+      revealTrackTime: 0,
+      modelScale: 1.65,
+      trailHeadHex: 0xf43f5e,
+    },
+    decoy: {
+      name: 'Decoy',
+      modelId: 'threat-decoy',
+      speed: 22.5,
+      baseAlt: 12.2,
+      arcPeak: 1.5,
+      verticalAmp: 2.4,
+      verticalCycles: 3.0,
+      lateralAmp: 2.5,
+      lateralCycles: 2.5,
+      hitRadius: 2.2,
+      damage: 0,
+      isDecoy: true,
+      revealTrackTime: 2.2,
+      modelScale: 1.55,
+      trailHeadHex: 0xf59e0b,
+    },
+  },
+
+  /** Data-driven interceptor / launcher variants (keys 1-3). */
+  interceptorVariants: {
+    short: {
+      name: 'Short-Range (Dome)',
+      shortName: 'Short',
+      hotkey: '1',
+      modelId: 'ic-short',
+      launcherModelId: 'launcher-short',
+      cost: 65,
+      ammoPerLauncher: 5,
+      range: 70,
+      maxAltitude: 27,
+      speed: 44,
+      turnRateRad: 6.8,
+      hitRadius: 2.6,
+      maxFlightTime: 7.5,
+      modelScale: 1.25,
+      launcherScale: 1.45,
+      colorHex: 0x4ade80,
+      trailHeadHex: 0x4ade80,
+    },
+    long: {
+      name: 'Long-Range (S-400 / Patriot)',
+      shortName: 'Long',
+      hotkey: '2',
+      modelId: 'ic-long',
+      launcherModelId: 'launcher-long',
+      cost: 110,
+      ammoPerLauncher: 4,
+      range: 102,
+      maxAltitude: 44,
+      speed: 52,
+      turnRateRad: 5.2,
+      hitRadius: 2.8,
+      maxFlightTime: 9.5,
+      modelScale: 1.45,
+      launcherScale: 1.55,
+      colorHex: 0x38bdf8,
+      trailHeadHex: 0x38bdf8,
+    },
+    high: {
+      name: 'High-Altitude (THAAD)',
+      shortName: 'High-Alt',
+      hotkey: '3',
+      modelId: 'ic-high',
+      launcherModelId: 'launcher-high',
+      cost: 135,
+      ammoPerLauncher: 3,
+      range: 124,
+      maxAltitude: 85,
+      speed: 64,
+      turnRateRad: 4.3,
+      hitRadius: 2.8,
+      maxFlightTime: 10.5,
+      modelScale: 1.55,
+      launcherScale: 1.55,
+      colorHex: 0xc084fc,
+      trailHeadHex: 0xc084fc,
+    },
+  },
+
+  /** Legacy defaults pointing to standard variants for existing helper compatibility. */
   radar: {
-    cost: 75,
-    /** Detection radius in voxels. */
-    range: 78,
-    /** Height of the radar dish above the terrain column it sits on. */
-    dishHeight: 5.5,
-    /** Visual scale of the voxel radar model. */
-    modelScale: 1.4,
-    /** Dish rotation speed in radians/sec. */
-    spinSpeed: 1.8,
+    cost: 110,
+    range: 108,
+    dishHeight: 7.5,
+    modelScale: 1.45,
+    spinSpeed: 1.4,
   },
 
   launcher: {
-    cost: 100,
-    /** Engagement radius in voxels. */
-    range: 84,
-    /** Interceptors carried by each placed launcher. */
+    cost: 110,
+    range: 102,
     ammoPerLauncher: 4,
-    /** Visual scale of the voxel launcher model. */
     modelScale: 1.55,
   },
 
   interceptors: {
-    /** Speed in voxels per second (faster than incoming missiles). */
-    speed: 46,
-    /** Max steering turn rate in radians per second. */
-    turnRateRad: 5.5,
-    /** Hit sphere radius combined with missile hitRadius for swept collision. */
+    speed: 52,
+    turnRateRad: 5.2,
     hitRadius: 2.6,
-    /** Max flight time before self-destruct (seconds). */
-    maxFlightTime: 9.0,
-    /** Distance at which an untracked interceptor reaches last-known-pos and expires. */
+    maxFlightTime: 9.5,
     lastKnownArriveRadius: 3.0,
-    /** Visual scale of the voxel interceptor model. */
-    modelScale: 1.35,
-    /** Number of sampled points in each interceptor's trail. */
+    modelScale: 1.4,
     trailPoints: 24,
     /** Minimum delay (seconds) between automated interceptor launches. */
     autoFireCooldown: 0.45,
