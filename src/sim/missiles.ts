@@ -35,6 +35,8 @@ export interface Missile {
   lastScanTime: number;
   /** Cumulative weighted radar track time (reveals decoys & evasive dodges). */
   trackAccumSec: number;
+  /** Cumulative radar LOS time over sea below clutter altitude (clears wave clutter). */
+  seaClutterAccum: number;
   revealedDecoy: boolean;
   /** Evasive jink state (data-driven via `def.maxDodges`). */
   dodgesRemaining: number;
@@ -49,82 +51,119 @@ export interface Missile {
 }
 
 /**
- * Six hand-tuned 2D waypoint routes from beyond the northern ridge through the
- * four passes, weaving around the valley hills to the city at (96, 170).
+ * Nine hand-tuned 2D waypoint routes across the 288x288 tri-biome theatre
+ * converging on the city at (144, 252):
+ *   - Routes 0..2: Western Mountains (passes at x=40, x=88 + alpine foothills)
+ *   - Routes 3..5: Central Jungle (skimming through canopy & clearings)
+ *   - Routes 6..8: Eastern Beach & Sea (low sea-skimming approach over water)
  */
 const ROUTE_WAYPOINTS_2D: [number, number][][] = [
-  // 0: West pass -> central-west valley -> city
+  // 0: Mountain West Pass (x=40) -> alpine west flank -> city
   [
-    [34, -8],
-    [36, 30],
-    [36, 62],
-    [42, 102],
-    [60, 136],
-    [82, 156],
-    [96, 170],
+    [38, -10],
+    [40, 44],
+    [40, 96],
+    [66, 152],
+    [68, 202],
+    [106, 236],
+    [144, 252],
   ],
-  // 1: Center-west pass -> straight corridor -> city
+  // 1: Mountain Inner Pass (x=88) -> valley corridor -> city
   [
-    [82, -8],
-    [82, 32],
-    [82, 64],
-    [78, 98],
-    [78, 128],
-    [88, 152],
-    [96, 170],
+    [88, -10],
+    [88, 46],
+    [88, 98],
+    [72, 146],
+    [108, 194],
+    [126, 232],
+    [144, 252],
   ],
-  // 2: Center-east pass -> central corridor -> city
+  // 2: Mountain West Pass -> far western sweep -> city
   [
-    [124, -8],
-    [124, 32],
-    [124, 64],
-    [112, 98],
-    [114, 124],
-    [104, 148],
-    [96, 170],
+    [42, -10],
+    [40, 44],
+    [40, 96],
+    [24, 156],
+    [62, 224],
+    [108, 246],
+    [144, 252],
   ],
-  // 3: East pass -> eastern valley -> city
+  // 3: Jungle West Canopy -> clearing hops -> city
   [
-    [162, -8],
-    [160, 30],
-    [160, 62],
-    [152, 104],
-    [136, 134],
-    [116, 160],
-    [96, 170],
+    [126, -10],
+    [126, 52],
+    [134, 100],
+    [122, 154],
+    [126, 204],
+    [138, 234],
+    [144, 252],
   ],
-  // 4: West pass -> deep western flank -> city
+  // 4: Jungle Center Canopy -> deep canopy corridor -> city
   [
-    [38, -8],
-    [36, 30],
-    [36, 64],
-    [42, 102],
-    [22, 138],
-    [52, 166],
-    [96, 170],
+    [156, -10],
+    [158, 56],
+    [164, 112],
+    [158, 166],
+    [152, 208],
+    [148, 236],
+    [144, 252],
   ],
-  // 5: Center-east pass -> cross-valley diagonal -> city
+  // 5: Jungle East Edge -> canopy-to-beach border -> city
   [
-    [122, -8],
-    [124, 32],
-    [124, 64],
-    [86, 78],
-    [80, 110],
-    [84, 138],
-    [96, 170],
+    [184, -10],
+    [182, 60],
+    [176, 122],
+    [172, 176],
+    [162, 218],
+    [150, 240],
+    [144, 252],
+  ],
+  // 6: Sea-Skimmer Near Shore (East Ocean -> sandy beach -> city)
+  [
+    [232, -10],
+    [232, 64],
+    [228, 134],
+    [216, 190],
+    [190, 226],
+    [166, 244],
+    [144, 252],
+  ],
+  // 7: Sea-Skimmer Deep Ocean Flank -> southern bay -> city
+  [
+    [268, -10],
+    [266, 74],
+    [258, 148],
+    [236, 206],
+    [206, 240],
+    [174, 250],
+    [144, 252],
+  ],
+  // 8: Sea-to-Jungle Cut-In -> coastal bluff gap -> city
+  [
+    [248, -10],
+    [244, 62],
+    [228, 122],
+    [198, 178],
+    [176, 218],
+    [158, 240],
+    [144, 252],
   ],
 ];
 
-/** Balanced wave mix showcasing all 5 threat variants (6 real warheads including 2 evasive + 2 decoys). */
+/** 12-threat wave mix spanning all 5 threat types across Mountains, Jungle, and Beach/Sea. */
 const WAVE_THREAT_MIX: ThreatVariantId[] = [
   'cruise',
   'ballistic',
   'evasive',
   'decoy',
+  'cruise',
   'hypersonic',
   'evasive',
-  'decoy',
   'ballistic',
+  'cruise',
+  'decoy',
+  'hypersonic',
+  'evasive',
 ];
 
 function catmullRom(p0: number, p1: number, p2: number, p3: number, t: number): number {
@@ -336,6 +375,7 @@ export function createWave(terrain?: Terrain): Missile[] {
       prevReportedPos: cloneVec3(start.pos),
       lastScanTime: -999,
       trackAccumSec: 0,
+      seaClutterAccum: 0,
       revealedDecoy: false,
       dodgesRemaining: def.maxDodges,
       dodgeCooldown: 0,

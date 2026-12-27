@@ -78,14 +78,16 @@ export class BenchmarkRunner {
     this.triangles = [];
 
     fullRestart();
-    // Fixed deterministic layout showcasing variants within the $400 budget:
-    // 1 Mobile Radar ($60) + Short ($65) + Long ($110) + High-Alt ($135) = $370.
-    const w = world.terrain.width;
-    const d = world.terrain.depth;
-    placeUnit(world, 'radar', Math.round(w * 0.5) + 0.5, Math.round(d * 0.62) + 0.5, 'mobile');
-    placeUnit(world, 'launcher', Math.round(w * 0.42) + 0.5, Math.round(d * 0.76) + 0.5, 'short');
-    placeUnit(world, 'launcher', Math.round(w * 0.5) + 0.5, Math.round(d * 0.74) + 0.5, 'long');
-    placeUnit(world, 'launcher', Math.round(w * 0.58) + 0.5, Math.round(d * 0.76) + 0.5, 'high');
+    // Fixed deterministic tri-biome layout on the 288x288 map ($1,600 budget):
+    // Radars across Mountain foothills, Jungle clearing, and Coastal bluff + layered batteries.
+    placeUnit(world, 'radar', 88.5, 198.5, 'search'); // West Mountain overlook ($110)
+    placeUnit(world, 'radar', 162.5, 158.5, 'mobile'); // Central Jungle clearing ($60)
+    placeUnit(world, 'radar', 194.5, 198.5, 'fire-control', 0.35); // East Beach/Sea bluff ($100)
+    placeUnit(world, 'launcher', 110.5, 224.5, 'short'); // ($65)
+    placeUnit(world, 'launcher', 178.5, 224.5, 'short'); // ($65)
+    placeUnit(world, 'launcher', 124.5, 214.5, 'long'); // ($110)
+    placeUnit(world, 'launcher', 166.5, 214.5, 'long'); // ($110)
+    placeUnit(world, 'launcher', 144.5, 206.5, 'high'); // ($135)
     world.autoFire = true;
     beginWave();
 
@@ -122,13 +124,11 @@ export class BenchmarkRunner {
   /** Run 10 full resets and verify WebGL geometry & texture counts stay flat. */
   runResetMemoryCheck(resets = 10): NonNullable<BenchmarkResult['resetMemoryCheck']> {
     const { renderer, world, fullRestart, beginWave, syncViews } = this.hooks;
-    const w = world.terrain.width;
-    const d = world.terrain.depth;
 
     const cycle = () => {
       fullRestart();
-      placeUnit(world, 'radar', Math.round(w * 0.5) + 0.5, Math.round(d * 0.6) + 0.5);
-      placeUnit(world, 'launcher', Math.round(w * 0.5) + 0.5, Math.round(d * 0.75) + 0.5);
+      placeUnit(world, 'radar', 150.5, 204.5, 'search');
+      placeUnit(world, 'launcher', 132.5, 224.5, 'long');
       beginWave();
       syncViews();
       fullRestart();

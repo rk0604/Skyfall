@@ -17,13 +17,16 @@ function walledTerrain(): Terrain {
   const w = 120;
   const d = 120;
   const heights = new Uint8Array(w * d).fill(3);
+  const losHeights = new Uint8Array(w * d).fill(3);
+  const biomes = new Uint8Array(w * d).fill(0);
   // Build a massive solid mountain wall at z = 60 (height 35) across the map.
   for (let x = 0; x < w; x++) {
     for (let z = 56; z <= 64; z++) {
       heights[z * w + x] = 35;
+      losHeights[z * w + x] = 35;
     }
   }
-  return { width: w, depth: d, heights };
+  return { width: w, depth: d, heights, losHeights, biomes, trees: [], rocks: [] };
 }
 
 describe('6C evasive missiles, fuel, and interceptor terrain collision', () => {
@@ -44,10 +47,9 @@ describe('6C evasive missiles, fuel, and interceptor terrain collision', () => {
     const t = walledTerrain();
     const w = createWorld(t);
     placeUnit(w, 'radar', 60, 80, 'search');
-    placeUnit(w, 'launcher', 60, 72, 'short');
+    placeUnit(w, 'launcher', 60, 70, 'short');
     startWave(w);
 
-    // Manually spawn a flying interceptor right in front of the z=64 wall heading straight north at y=10.
     const icDef = w.units.find((u) => u.type === 'launcher')!.interceptorDef!;
     w.interceptors.push({
       id: 99,
@@ -79,8 +81,8 @@ describe('6C evasive missiles, fuel, and interceptor terrain collision', () => {
   it('expires interceptors cleanly when limited fuel runs out', () => {
     const t = generateTerrain();
     const w = createWorld(t);
-    placeUnit(w, 'radar', 96, 130, 'search');
-    placeUnit(w, 'launcher', 96, 145, 'short');
+    placeUnit(w, 'radar', 150, 204, 'search');
+    placeUnit(w, 'launcher', 144, 218, 'short');
     startWave(w);
 
     const icDef = w.units.find((u) => u.type === 'launcher')!.interceptorDef!;
@@ -114,10 +116,11 @@ describe('6C evasive missiles, fuel, and interceptor terrain collision', () => {
     const t = generateTerrain();
     const runTrial = () => {
       const w = createWorld(t);
-      // Place a Search radar on high central ground + two Long-Range launchers covering the valley.
-      placeUnit(w, 'radar', 96, 128, 'search');
-      placeUnit(w, 'launcher', 86, 142, 'long');
-      placeUnit(w, 'launcher', 106, 142, 'long');
+      // Place Search radars in mountain & jungle clearings + two Long-Range launchers.
+      placeUnit(w, 'radar', 88, 198, 'search');
+      placeUnit(w, 'radar', 150, 204, 'search');
+      placeUnit(w, 'launcher', 124, 214, 'long');
+      placeUnit(w, 'launcher', 166, 214, 'long');
       startWave(w);
 
       const evasiveDef = getThreatDef('evasive');
@@ -184,9 +187,9 @@ describe('6C evasive missiles, fuel, and interceptor terrain collision', () => {
   it('supports returning to setup while keeping current layout and redoing wave', () => {
     const t = generateTerrain();
     const w = createWorld(t);
-    placeUnit(w, 'radar', 80, 130, 'fire-control', 0);
-    placeUnit(w, 'radar', 112, 130, 'fire-control', 0);
-    placeUnit(w, 'launcher', 96, 145, 'short');
+    placeUnit(w, 'radar', 88, 198, 'fire-control', 0);
+    placeUnit(w, 'radar', 150, 204, 'fire-control', 0);
+    placeUnit(w, 'launcher', 132, 224, 'short');
     const budgetAfterPlace = w.budget;
 
     startWave(w);

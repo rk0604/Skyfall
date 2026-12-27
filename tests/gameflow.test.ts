@@ -38,32 +38,36 @@ describe('game flow, win/lose, and auto-fire', () => {
     const terrain = generateTerrain();
     const world = createWorld(terrain);
 
-    // Place 1 central radar + 2 launchers covering the city approaches ($275 <= $350).
-    expect(placeUnit(world, 'radar', 96, 128)).not.toBeNull();
-    expect(placeUnit(world, 'launcher', 84, 146)).not.toBeNull();
-    expect(placeUnit(world, 'launcher', 108, 146)).not.toBeNull();
+    // Place radars across mountain/jungle/coast + layered launchers within $1,600 budget.
+    expect(placeUnit(world, 'radar', 88, 198, 'search')).not.toBeNull();
+    expect(placeUnit(world, 'radar', 162, 158, 'mobile')).not.toBeNull();
+    expect(placeUnit(world, 'radar', 194, 198, 'fire-control', 0.35)).not.toBeNull();
+    expect(placeUnit(world, 'launcher', 110, 224, 'short')).not.toBeNull();
+    expect(placeUnit(world, 'launcher', 178, 224, 'short')).not.toBeNull();
+    expect(placeUnit(world, 'launcher', 124, 214, 'long')).not.toBeNull();
+    expect(placeUnit(world, 'launcher', 166, 214, 'long')).not.toBeNull();
+    expect(placeUnit(world, 'launcher', 144, 206, 'high')).not.toBeNull();
 
     world.autoFire = true;
     startWave(world);
 
     const dt = CONFIG.sim.fixedDt;
-    for (let i = 0; i < 60 * 45 && world.phase === 'wave'; i++) {
+    for (let i = 0; i < 60 * 55 && world.phase === 'wave'; i++) {
       stepWorld(world, dt);
     }
 
     expect(world.phase).toBe('won');
     expect(world.cityHits).toBeLessThan(CONFIG.city.maxHealth);
-    expect(world.interceptorsFired).toBeGreaterThanOrEqual(3);
-    // 2 launchers = 8 ammo; auto-fire shouldn't burn all 8 on a single missile.
-    expect(world.interceptorsFired).toBeLessThanOrEqual(8);
+    expect(world.interceptorsFired).toBeGreaterThanOrEqual(4);
+    expect(world.interceptorsFired).toBeLessThanOrEqual(21);
   });
 
   it('replays cleanly keeping layout and resets cleanly to setup', () => {
     const terrain = generateTerrain();
     const world = createWorld(terrain);
 
-    placeUnit(world, 'radar', 96, 128);
-    placeUnit(world, 'launcher', 96, 146);
+    placeUnit(world, 'radar', 150, 204, 'search');
+    placeUnit(world, 'launcher', 136, 218, 'long');
     world.autoFire = true;
     startWave(world);
 

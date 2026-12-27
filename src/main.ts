@@ -149,6 +149,8 @@ function rebakeRadarCoverage(): void {
       width: terrain.width,
       depth: terrain.depth,
       heights: terrain.heights,
+      losHeights: terrain.losHeights,
+      biomes: terrain.biomes,
       radars,
       flightAltitude: CONFIG.missiles.flightAltitude,
     });
@@ -336,8 +338,9 @@ sidebarEl.innerHTML = `
   <div class="side-section" id="setup-panel">
     <div class="budget-row">
       <span class="hud-label">Budget</span>
-      <strong class="budget-val" id="budget-pill">$400</strong>
+      <strong class="budget-val" id="budget-pill">$${CONFIG.economy.startingBudget}</strong>
     </div>
+    <div class="biome-legend">W: Mountains · C: Jungle · E: Beach</div>
     <button class="side-tool-btn" id="btn-select" type="button"><span>[0] Select / Inspect</span></button>
 
     <div class="group-heading">

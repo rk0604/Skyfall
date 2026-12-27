@@ -12,7 +12,7 @@ import { segmentHitsTerrain, sweptSphereHit } from './collision';
 import { hasRadarDetection } from './los';
 import { createWave, sampleRoute, type Missile } from './missiles';
 import { mulberry32 } from './rng';
-import { heightAt, type Terrain } from './terrain';
+import { BIOME, biomeAt, heightAt, type Terrain } from './terrain';
 import {
   addVec3,
   cloneVec3,
@@ -166,6 +166,15 @@ export function canPlaceUnit(
   if (world.budget < cost) return { ok: false, reason: 'Not enough budget' };
   if (x < 2 || z < 2 || x > world.terrain.width - 2 || z > world.terrain.depth - 2) {
     return { ok: false, reason: 'Out of bounds' };
+  }
+
+  // Landscape placement rules: no units in open sea or dense jungle canopy (use clearings!).
+  const biome = biomeAt(world.terrain, x, z);
+  if (biome === BIOME.SEA) {
+    return { ok: false, reason: 'Cannot place in open sea' };
+  }
+  if (biome === BIOME.JUNGLE_CANOPY) {
+    return { ok: false, reason: 'Dense jungle — place in a clearing' };
   }
 
   const cityDist = Math.hypot(x - CONFIG.city.x, z - CONFIG.city.z);
@@ -666,9 +675,29 @@ export function stepWorld(world: SimWorld, dt: number): void {
 
     const wasTracked = m.tracked;
     const det = evaluateRadarTracking(world, m.pos);
-    m.tracked = det.tracked;
 
-    if (det.tracked) {
+    // Sea wave clutter: low threats skimming over open ocean require sustained radar LOS
+    // to break through wave clutter (matches the amber-striped coverage zone on terrain).
+    const overSeaLow =
+      biomeAt(world.terrain, m.pos.x, m.pos.z) === BIOME.SEA &&
+      m.pos.y < CONFIG.terrain.seaClutterMaxAlt;
+
+    let effectiveTracked = det.tracked;
+    if (det.tracked && overSeaLow) {
+      m.seaClutterAccum += dt * det.decoyRevealMult;
+      if (m.seaClutterAccum < CONFIG.terrain.seaClutterDelaySec) {
+        effectiveTracked = false;
+      }
+    } else if (!det.tracked) {
+      m.seaClutterAccum = Math.max(0, m.seaClutterAccum - dt * 0.5);
+    } else {
+      // Clear of sea clutter (above clutter ceiling or inland over beach/valley).
+      m.seaClutterAccum = CONFIG.terrain.seaClutterDelaySec;
+    }
+
+    m.tracked = effectiveTracked;
+
+    if (effectiveTracked) {
       if (!wasTracked || world.time - m.lastScanTime >= det.scanIntervalSec) {
         m.reportedPos = cloneVec3(m.pos);
         m.lastScanTime = world.time;

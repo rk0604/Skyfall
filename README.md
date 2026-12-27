@@ -16,10 +16,13 @@ npm run build    # type-check + production bundle into dist/
 
 ## How to Play
 
-1. **Setup Phase:** Spend your budget (\$400) placing any combination of **Radars** (Long-Range Search, Fire Control, Mobile) and **Launchers** (Short-Range Iron Dome, Long-Range S-400/Patriot, High-Altitude THAAD) from the left sidebar. Hover any unit button to view its full stats popup. Press `X` to aim Fire Control's narrow 105° sector.
-2. **Wave Phase:** Press **Start Wave**. Eight threats approach from beyond the northern ridge — Ballistic, Cruise, Hypersonic Gliders, **Evasive Strikers** (2 sideways dodges with cooldown and speed loss after each), and Decoys.
-3. **Line of Sight & Intelligence:** Missiles are revealed only when a radar has clear terrain line of sight and sector coverage. Sustained tracking reveals decoys (harmless) and shows remaining dodges on evasive threats.
-4. **Intercept:** Use keys `1`–`3` to choose your interceptor type and click a tracked threat (or toggle **Auto-Fire** with `T`). Interceptors have max turn rates, limited fuel, and collide with terrain/mountains instead of phasing through them. Beat evasive missiles by firing two staggered interceptors.
+1. **Unified 288×288 Tri-Biome Map:** Defend one coastal city across three distinct landscapes on a single deterministic map:
+   - **West — Mountains:** Tall snow-capped ridges, passes, and alpine foothills cast sharp radar shadows.
+   - **Center — Jungle:** Instanced tree canopy hides low-flying threats from radar; place radars and launchers in sunny clearings.
+   - **East — Beach & Sea:** Long open sight lines over the ocean, where wave clutter delays radar locks on low sea-skimming threats (shown with amber-striped coverage shading).
+2. **Setup Phase:** Spend your **\$1,600 budget** placing any combination of **Radars** (Long-Range Search, Fire Control, Mobile) and **Launchers** (Short-Range Iron Dome, Long-Range S-400/Patriot, High-Altitude THAAD) from the left sidebar. Hover any unit button to view its full stats popup. Press `X` to aim Fire Control's narrow 105° sector.
+3. **Wave Phase:** Press **Start Wave**. Twelve threats approach across all three corridors — Ballistic, Cruise, Hypersonic Gliders, **Evasive Strikers** (2 sideways dodges with cooldown and speed loss after each), and Decoys.
+4. **Intercept:** Use keys `1`–`3` to choose your interceptor type and click a tracked threat (or toggle **Auto-Fire** with `T`). Interceptors have max turn rates, limited fuel, and collide with mountains/terrain instead of phasing through them. Beat evasive missiles with two staggered interceptors.
 5. **Redo / Edit / Win / Lose:** Use **Redo Wave (Same Setup)** or **Edit Current Setup** anytime without losing your layout. The city survives 3 hits and the 4th loses.
 
 ## Controls

@@ -1,4 +1,4 @@
-import { heightAtCell, type Terrain } from './terrain';
+import { losHeightAtCell, type Terrain } from './terrain';
 import type { Vec3 } from './vec3';
 
 /** Wrap an angle in radians to [-PI, PI]. */
@@ -66,7 +66,7 @@ export function hasLineOfSight(terrain: Terrain, from: Vec3, to: Vec3, maxRange?
   if (horizLenSq < 1e-10) {
     const cx = Math.floor(from.x);
     const cz = Math.floor(from.z);
-    const h = heightAtCell(terrain, cx, cz);
+    const h = losHeightAtCell(terrain, cx, cz);
     return Math.min(from.y, to.y) >= h;
   }
 
@@ -98,7 +98,7 @@ export function hasLineOfSight(terrain: Terrain, from: Vec3, to: Vec3, maxRange?
     // Check terrain height for the current column, skipping the very start cell
     // at tEnter = 0 if the origin itself is above that column.
     if (cx >= 0 && cz >= 0 && cx < terrain.width && cz < terrain.depth) {
-      const colHeight = heightAtCell(terrain, cx, cz);
+      const colHeight = losHeightAtCell(terrain, cx, cz);
       const y0 = from.y + dy * tEnter;
       const y1 = from.y + dy * tExit;
       // The lowest point of the ray inside this column must clear the column top.

@@ -2,77 +2,88 @@
  * All tunable numbers live here. Game logic and rendering read from this
  * object; nothing else should hard-code gameplay values.
  *
- * World units: 1 unit = 1 voxel. The map spans x ∈ [0, width), z ∈ [0, depth).
- * North (where threats come from) is low z; the city sits at high z.
- * A terrain column at cell (cx, cz) is a stack of cubes whose top surface is at
- * y = height.
+ * World units: 1 unit = 1 voxel. The unified 288x288 tri-biome map spans
+ * x ∈ [0, width), z ∈ [0, depth):
+ *   - West (Mountains): tall snow-capped ridges & passes blocking radar LOS
+ *   - Center (Jungle): dense tree canopy hiding low threats + open clearings
+ *   - East (Beach & Sea): open sight lines over ocean + wave clutter delay
+ * North (where threats arrive) is low z; the city sits in the south at high z.
  */
 export const CONFIG = {
   terrain: {
-    width: 192,
-    depth: 192,
+    width: 288,
+    depth: 288,
     seed: 1337,
-    /** Valley floor height. */
-    baseHeight: 3,
-    /** Amplitude of gentle rolling noise on the floor. */
+    baseHeight: 4,
     baseNoise: 3,
-    /** Spatial frequency of the floor noise. */
-    baseNoiseScale: 0.045,
+    baseNoiseScale: 0.032,
     minHeight: 1,
-    maxHeight: 40,
+    maxHeight: 48,
+    seaLevel: 1,
+    /** Biome boundaries along X. */
+    mountainMaxX: 112,
+    jungleMaxX: 196,
+    /** Tree canopy height added to radar LOS occlusion in jungle cells. */
+    jungleCanopyHeight: 11,
+    /** Sea-skimming altitude below which ocean wave clutter delays radar lock. */
+    seaClutterMaxAlt: 14.5,
+    /** Seconds of continuous radar LOS needed over sea to cut through wave clutter. */
+    seaClutterDelaySec: 2.0,
     ridge: {
-      /** Mean z of the ridge crest line. */
-      centerZ: 52,
-      wobbleAmp: 6,
-      wobbleFreq: 0.045,
-      /** Gaussian half-thickness of the ridge, in voxels. */
-      width: 8,
-      minPeak: 22,
-      maxPeak: 32,
-      peakNoiseScale: 0.035,
-      /** Extra jaggedness multiplier range (0 = smooth). */
-      jagged: 0.3,
-      jaggedNoiseScale: 0.13,
+      /** Mean z of the western mountain ridge crest line. */
+      centerZ: 76,
+      wobbleAmp: 8,
+      wobbleFreq: 0.034,
+      width: 11,
+      minPeak: 28,
+      maxPeak: 40,
+      peakNoiseScale: 0.028,
+      jagged: 0.32,
+      jaggedNoiseScale: 0.1,
     },
-    /**
-     * Notches cut through the ridge that missiles can fly through.
-     * flatWidth: half-width of the flat pass floor; halfWidth: softness of the walls.
-     */
+    /** Deep notches cut through the western mountain ridge for incoming routes. */
     passes: [
-      { x: 36, halfWidth: 3, flatWidth: 4 },
-      { x: 82, halfWidth: 3, flatWidth: 4 },
-      { x: 124, halfWidth: 3, flatWidth: 4 },
-      { x: 160, halfWidth: 3, flatWidth: 4 },
+      { x: 40, halfWidth: 4.5, flatWidth: 6 },
+      { x: 88, halfWidth: 4.5, flatWidth: 6 },
     ],
-    /** Gaussian hills in the valley that create radar blind spots. */
+    /** Valley & alpine foothills (west mountains + central jungle mounds + coastal bluff). */
     hills: [
-      { x: 58, z: 100, height: 20, radius: 8 },
-      { x: 132, z: 96, height: 22, radius: 9 },
-      { x: 98, z: 118, height: 13, radius: 5 },
-      { x: 100, z: 86, height: 12, radius: 4.5 },
-      { x: 40, z: 140, height: 16, radius: 6 },
-      { x: 154, z: 138, height: 17, radius: 6 },
-      { x: 28, z: 104, height: 14, radius: 5 },
-      { x: 168, z: 106, height: 15, radius: 5.5 },
-      { x: 120, z: 150, height: 10, radius: 4 },
-      { x: 70, z: 158, height: 11, radius: 4 },
+      // Western alpine hills (mountain radar shadows)
+      { x: 48, z: 146, height: 24, radius: 11 },
+      { x: 92, z: 138, height: 22, radius: 10 },
+      { x: 42, z: 204, height: 19, radius: 9 },
+      { x: 84, z: 214, height: 15, radius: 7.5 },
+      // Central jungle knolls
+      { x: 146, z: 120, height: 15, radius: 7 },
+      { x: 136, z: 174, height: 13, radius: 6.5 },
+      // Coastal overlook bluff on the eastern beach border
+      { x: 192, z: 156, height: 11, radius: 7 },
+      { x: 202, z: 214, height: 9, radius: 6.5 },
     ],
-    /** Mountain walls along the east and west map edges. */
-    sideWallWidth: 16,
-    sideWallHeight: 30,
-    sideWallNoiseScale: 0.1,
+    /** Open clearings carved inside the jungle canopy for radar & launcher placement. */
+    jungleClearings: [
+      { x: 134, z: 86, radius: 14 },
+      { x: 168, z: 108, radius: 15 },
+      { x: 162, z: 158, radius: 16 },
+      { x: 124, z: 142, radius: 14 },
+      { x: 150, z: 204, radius: 18 },
+    ],
+    /** Mountain wall along the far-west edge only (east opens to the ocean!). */
+    sideWallWidth: 20,
+    sideWallHeight: 34,
+    sideWallNoiseScale: 0.08,
     /** Flattened plateau the city is built on. */
-    cityFlatRadius: 18,
+    cityFlatRadius: 24,
     cityGroundHeight: 4,
   },
 
   city: {
-    x: 96,
-    z: 170,
+    x: 144,
+    z: 252,
     /** Radius of the city's hit volume. */
-    hitRadius: 10,
+    hitRadius: 13,
     /** Scale applied to the voxel city model. */
-    modelScale: 2.2,
+    modelScale: 2.6,
     /** City survives 3 hits; the 4th hit loses. */
     maxHealth: 4,
   },
@@ -80,38 +91,30 @@ export const CONFIG = {
   camera: {
     fovDeg: 50,
     /** Initial point the camera orbits around (can be panned). */
-    target: { x: 96, y: 6, z: 106 },
+    target: { x: 144, y: 8, z: 156 },
     initialYawDeg: 0,
-    initialPitchDeg: 55,
-    minPitchDeg: 25,
+    initialPitchDeg: 54,
+    minPitchDeg: 24,
     maxPitchDeg: 85,
-    initialDistance: 230,
-    minDistance: 25,
-    maxDistance: 340,
-    /** Radians of yaw/pitch per pixel of right-drag. */
+    initialDistance: 335,
+    minDistance: 30,
+    maxDistance: 500,
     dragRotateSpeed: 0.006,
-    /** Pixels the pointer may move before a press counts as a drag, not a click. */
     clickDragThreshold: 3,
-    /** Zoom sensitivity for mouse wheel / two-finger vertical scroll (per pixel of deltaY). */
     wheelZoomSpeed: 0.0015,
-    /** Zoom sensitivity for trackpad pinch (ctrl+wheel). */
     pinchZoomSpeed: 0.012,
-    /** Yaw radians per pixel of two-finger horizontal scroll. */
     wheelRotateSpeed: 0.004,
     keyRotateSpeedDeg: 90,
     keyTiltSpeedDeg: 45,
-    /** Keyboard pan speed as a fraction of camera distance per second. */
-    keyPanSpeed: 0.8,
-    /** Higher = snappier camera smoothing. */
+    keyPanSpeed: 0.85,
     damping: 18,
-    /** How far the orbit target may be panned beyond the map edge. */
-    panMargin: 10,
+    panMargin: 18,
   },
 
   render: {
     skyColor: 0x8fb4d9,
-    fogNear: 300,
-    fogFar: 650,
+    fogNear: 460,
+    fogFar: 1050,
     shadowMapSize: 2048,
     sunDirection: { x: -0.5, y: 1.0, z: 0.35 },
     maxPixelRatio: 1,
@@ -130,48 +133,37 @@ export const CONFIG = {
   },
 
   sim: {
-    /** Fixed simulation timestep in seconds. */
     fixedDt: 1 / 60,
-    /** Clamp real frame dt to avoid spiral of death after tab switch. */
     maxFrameDt: 0.1,
-    /** Time multiplier while holding Shift. */
     slowMoScale: 0.25,
   },
 
   missiles: {
-    count: 8,
-    /** Base cruise speed in voxels per second (individual profiles scale around this). */
-    speed: 22,
-    /** Base cruise altitude (world y) — low enough for ridge & valley hills to hide them. */
+    count: 12,
+    /** Base cruise speed in voxels per second. */
+    speed: 27,
+    /** Standard low cruise altitude (hidden by mountain ridges & jungle canopy). */
     flightAltitude: 13,
-    /** Hit sphere radius for swept collision checks. */
-    hitRadius: 2.2,
-    /** Seed for deterministic spawn order & timing. */
+    hitRadius: 1.05,
     spawnSeed: 2026,
     firstSpawnDelay: 1.0,
-    spawnIntervalMin: 2.0,
-    spawnIntervalMax: 3.4,
-    /** Distance from city at which a missile begins diving into the city. */
-    diveStartDistance: 24,
-    /** Target altitude inside the city buildings. */
-    targetY: 8,
-    /** Visual scale of the voxel missile model. */
-    modelScale: 1.6,
-    /** Number of sampled points in each missile's exhaust trail. */
-    trailPoints: 28,
-    /** Generous screen-space click radius (px) around tracked missiles in manual mode. */
+    spawnIntervalMin: 1.8,
+    spawnIntervalMax: 3.1,
+    diveStartDistance: 32,
+    targetY: 9,
+    modelScale: 1.85,
+    trailPoints: 30,
     clickPickRadiusPx: 54,
   },
 
   economy: {
-    startingBudget: 400,
-    /** Minimum horizontal spacing between placed units. */
-    minUnitSpacing: 7,
-    /** Extra clearance around the city plateau where units cannot be placed. */
-    cityNoBuildPadding: 4,
+    /** 4x budget ($1,600) to build a multi-biome layered defence network. */
+    startingBudget: 1600,
+    minUnitSpacing: 9,
+    cityNoBuildPadding: 5,
   },
 
-  /** Data-driven radar variants (tunable stats). */
+  /** Data-driven radar variants (rebalanced +50% range for 288x288 map). */
   radars: {
     search: {
       name: 'Long-Range Search',
@@ -179,13 +171,13 @@ export const CONFIG = {
       description: 'Wide 360° long-range sweep; slower position updates.',
       modelId: 'radar-search',
       cost: 110,
-      range: 108,
-      dishHeight: 7.5,
+      range: 158,
+      dishHeight: 8.0,
       fovDeg: 360,
       scanIntervalSec: 0.42,
       decoyRevealMult: 1.0,
       spinSpeed: 1.1,
-      modelScale: 1.45,
+      modelScale: 1.6,
       colorHex: 0x38bdf8,
     },
     'fire-control': {
@@ -194,44 +186,68 @@ export const CONFIG = {
       description: 'Narrow 105° beam (press X to aim); pinpoint tracking & 2.2× faster decoy/dodge ID.',
       modelId: 'radar-fire-control',
       cost: 100,
-      range: 92,
-      dishHeight: 9.0,
+      range: 136,
+      dishHeight: 9.5,
       fovDeg: 105,
       scanIntervalSec: 0.05,
       decoyRevealMult: 2.2,
       spinSpeed: 0.0,
-      modelScale: 1.45,
+      modelScale: 1.6,
       colorHex: 0x60a5fa,
     },
     mobile: {
       name: 'Mobile Radar',
       shortName: 'Mobile',
-      description: 'Compact, affordable 360° radar; leaves more budget for launchers.',
+      description: 'Compact, affordable 360° radar; fits easily into jungle clearings.',
       modelId: 'radar-mobile',
       cost: 60,
-      range: 68,
-      dishHeight: 5.5,
+      range: 100,
+      dishHeight: 6.0,
       fovDeg: 360,
       scanIntervalSec: 0.22,
       decoyRevealMult: 1.25,
       spinSpeed: 2.6,
-      modelScale: 1.35,
+      modelScale: 1.45,
       colorHex: 0x22d3ee,
     },
   },
 
-  /** Data-driven threat variants (tunable stats). */
+  /** Data-driven threat variants (rebalanced speeds & altitudes for 288x288 map). */
   threats: {
     ballistic: {
       name: 'Ballistic',
       modelId: 'threat-ballistic',
-      speed: 28,
-      baseAlt: 15,
-      arcPeak: 36,
-      verticalAmp: 0.6,
+      speed: 36,
+      baseAlt: 16,
+      arcPeak: 50,
+      verticalAmp: 0.7,
       verticalCycles: 1.0,
-      lateralAmp: 1.0,
+      lateralAmp: 1.2,
       lateralCycles: 1.0,
+      hitRadius: 1.25,
+      damage: 1,
+      isDecoy: false,
+      revealTrackTime: 0,
+      maxDodges: 0,
+      dodgeTriggerDist: 0,
+      dodgeCooldownSec: 0,
+      dodgeSpeedLoss: 0,
+      dodgeImpulse: 0,
+      dodgeDurationSec: 0,
+      dodgeRevealTrackTime: 0,
+      modelScale: 2.0,
+      trailHeadHex: 0xff6b35,
+    },
+    cruise: {
+      name: 'Cruise',
+      modelId: 'threat-cruise',
+      speed: 27,
+      baseAlt: 11.2,
+      arcPeak: 0,
+      verticalAmp: 1.6,
+      verticalCycles: 3.5,
+      lateralAmp: 2.8,
+      lateralCycles: 3.0,
       hitRadius: 1.15,
       damage: 1,
       isDecoy: false,
@@ -243,44 +259,20 @@ export const CONFIG = {
       dodgeImpulse: 0,
       dodgeDurationSec: 0,
       dodgeRevealTrackTime: 0,
-      modelScale: 1.75,
-      trailHeadHex: 0xff6b35,
-    },
-    cruise: {
-      name: 'Cruise',
-      modelId: 'threat-cruise',
-      speed: 21,
-      baseAlt: 11.2,
-      arcPeak: 0,
-      verticalAmp: 2.0,
-      verticalCycles: 3.5,
-      lateralAmp: 2.4,
-      lateralCycles: 3.0,
-      hitRadius: 1.05,
-      damage: 1,
-      isDecoy: false,
-      revealTrackTime: 0,
-      maxDodges: 0,
-      dodgeTriggerDist: 0,
-      dodgeCooldownSec: 0,
-      dodgeSpeedLoss: 0,
-      dodgeImpulse: 0,
-      dodgeDurationSec: 0,
-      dodgeRevealTrackTime: 0,
-      modelScale: 1.6,
+      modelScale: 1.85,
       trailHeadHex: 0xffb703,
     },
     hypersonic: {
       name: 'Hypersonic Glider',
       modelId: 'threat-hypersonic',
-      speed: 26.5,
-      baseAlt: 14.0,
-      arcPeak: 3.0,
-      verticalAmp: 4.4,
-      verticalCycles: 3.2,
-      lateralAmp: 3.3,
-      lateralCycles: 2.8,
-      hitRadius: 1.05,
+      speed: 34,
+      baseAlt: 15.0,
+      arcPeak: 4.0,
+      verticalAmp: 4.8,
+      verticalCycles: 3.4,
+      lateralAmp: 4.0,
+      lateralCycles: 3.0,
+      hitRadius: 1.15,
       damage: 1,
       isDecoy: false,
       revealTrackTime: 0,
@@ -291,44 +283,44 @@ export const CONFIG = {
       dodgeImpulse: 0,
       dodgeDurationSec: 0,
       dodgeRevealTrackTime: 0,
-      modelScale: 1.65,
+      modelScale: 1.9,
       trailHeadHex: 0xf43f5e,
     },
     evasive: {
       name: 'Evasive Striker',
       modelId: 'threat-evasive',
-      speed: 24.5,
-      baseAlt: 13.0,
-      arcPeak: 1.5,
-      verticalAmp: 1.8,
-      verticalCycles: 2.5,
-      lateralAmp: 1.8,
+      speed: 31,
+      baseAlt: 13.5,
+      arcPeak: 2.0,
+      verticalAmp: 2.0,
+      verticalCycles: 2.6,
+      lateralAmp: 2.2,
       lateralCycles: 2.2,
-      hitRadius: 1.05,
+      hitRadius: 1.15,
       damage: 1,
       isDecoy: false,
       revealTrackTime: 0,
       maxDodges: 2,
-      dodgeTriggerDist: 22,
-      dodgeCooldownSec: 1.7,
+      dodgeTriggerDist: 26,
+      dodgeCooldownSec: 1.75,
       dodgeSpeedLoss: 0.22,
-      dodgeImpulse: 12.5,
-      dodgeDurationSec: 0.34,
+      dodgeImpulse: 14.5,
+      dodgeDurationSec: 0.35,
       dodgeRevealTrackTime: 1.6,
-      modelScale: 1.65,
+      modelScale: 1.9,
       trailHeadHex: 0xf97316,
     },
     decoy: {
       name: 'Decoy',
       modelId: 'threat-decoy',
-      speed: 22.5,
+      speed: 28,
       baseAlt: 12.2,
       arcPeak: 1.5,
-      verticalAmp: 2.4,
+      verticalAmp: 2.2,
       verticalCycles: 3.0,
-      lateralAmp: 2.5,
+      lateralAmp: 2.6,
       lateralCycles: 2.5,
-      hitRadius: 1.0,
+      hitRadius: 1.1,
       damage: 0,
       isDecoy: true,
       revealTrackTime: 2.2,
@@ -339,112 +331,108 @@ export const CONFIG = {
       dodgeImpulse: 0,
       dodgeDurationSec: 0,
       dodgeRevealTrackTime: 0,
-      modelScale: 1.55,
+      modelScale: 1.8,
       trailHeadHex: 0xf59e0b,
     },
   },
 
-  /** Data-driven interceptor / launcher variants (keys 1-3). */
+  /** Data-driven interceptor / launcher variants (rebalanced +50% for 288x288 map). */
   interceptorVariants: {
     short: {
       name: 'Short-Range (Iron Dome)',
       shortName: 'Short',
-      description: 'Cheap & agile; great against low cruise threats & staggered follow-up shots.',
+      description: 'Cheap & agile; great against low sea-skimmers, jungle cruise threats & follow-ups.',
       hotkey: '1',
       modelId: 'ic-short',
       launcherModelId: 'launcher-short',
       cost: 65,
       ammoPerLauncher: 5,
-      range: 70,
-      maxAltitude: 27,
-      speed: 44,
+      range: 102,
+      maxAltitude: 32,
+      speed: 55,
       turnRateRad: 6.6,
-      fuelSec: 4.5,
-      hitRadius: 0.9,
-      maxFlightTime: 4.5,
-      modelScale: 1.25,
-      launcherScale: 1.45,
+      fuelSec: 5.5,
+      hitRadius: 1.0,
+      maxFlightTime: 5.5,
+      modelScale: 1.4,
+      launcherScale: 1.6,
       colorHex: 0x4ade80,
       trailHeadHex: 0x4ade80,
     },
     long: {
       name: 'Long-Range (S-400 / Patriot)',
       shortName: 'Long',
-      description: 'Versatile all-rounder with long reach and solid mid-altitude ceiling.',
+      description: 'Versatile all-rounder with 150m reach and solid mid-altitude ceiling.',
       hotkey: '2',
       modelId: 'ic-long',
       launcherModelId: 'launcher-long',
       cost: 110,
       ammoPerLauncher: 4,
-      range: 102,
-      maxAltitude: 44,
-      speed: 52,
+      range: 150,
+      maxAltitude: 54,
+      speed: 66,
       turnRateRad: 5.0,
-      fuelSec: 6.4,
-      hitRadius: 1.0,
-      maxFlightTime: 6.4,
-      modelScale: 1.45,
-      launcherScale: 1.55,
+      fuelSec: 7.8,
+      hitRadius: 1.1,
+      maxFlightTime: 7.8,
+      modelScale: 1.6,
+      launcherScale: 1.7,
       colorHex: 0x38bdf8,
       trailHeadHex: 0x38bdf8,
     },
     high: {
       name: 'High-Altitude (THAAD)',
       shortName: 'High-Alt',
-      description: 'Extreme speed & 85m ceiling built to intercept high ballistic warheads.',
+      description: 'Extreme speed & 110m ceiling built to intercept high ballistic warheads.',
       hotkey: '3',
       modelId: 'ic-high',
       launcherModelId: 'launcher-high',
       cost: 135,
       ammoPerLauncher: 3,
-      range: 124,
-      maxAltitude: 85,
-      speed: 64,
-      turnRateRad: 4.1,
-      fuelSec: 7.8,
-      hitRadius: 1.0,
-      maxFlightTime: 7.8,
-      modelScale: 1.55,
-      launcherScale: 1.55,
+      range: 185,
+      maxAltitude: 110,
+      speed: 82,
+      turnRateRad: 4.2,
+      fuelSec: 9.2,
+      hitRadius: 1.1,
+      maxFlightTime: 9.2,
+      modelScale: 1.75,
+      launcherScale: 1.7,
       colorHex: 0xc084fc,
       trailHeadHex: 0xc084fc,
     },
   },
 
-  /** Legacy defaults pointing to standard variants for existing helper compatibility. */
+  /** Legacy defaults pointing to standard variants for helper compatibility. */
   radar: {
     cost: 110,
-    range: 108,
-    dishHeight: 7.5,
-    modelScale: 1.45,
+    range: 158,
+    dishHeight: 8.0,
+    modelScale: 1.6,
     spinSpeed: 1.4,
   },
 
   launcher: {
     cost: 110,
-    range: 102,
+    range: 150,
     ammoPerLauncher: 4,
-    modelScale: 1.55,
+    modelScale: 1.7,
   },
 
   interceptors: {
-    speed: 52,
-    turnRateRad: 5.2,
-    hitRadius: 2.6,
-    maxFlightTime: 9.5,
-    lastKnownArriveRadius: 3.0,
-    modelScale: 1.4,
-    trailPoints: 24,
-    /** Minimum delay (seconds) between automated interceptor launches. */
-    autoFireCooldown: 0.45,
+    speed: 66,
+    turnRateRad: 5.0,
+    hitRadius: 1.1,
+    maxFlightTime: 7.8,
+    lastKnownArriveRadius: 3.5,
+    modelScale: 1.6,
+    trailPoints: 26,
+    autoFireCooldown: 0.42,
   },
 
   explosions: {
-    /** Duration of a voxel explosion effect in seconds. */
     duration: 0.85,
-    /** Number of debris voxel cubes per explosion. */
     particleCount: 16,
-    /** Camera shake amplitudes. */
     interceptShake: 0.9,
     cityHitShake: 2.8,
   },

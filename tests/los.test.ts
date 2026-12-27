@@ -7,7 +7,9 @@ import { vec3 } from '../src/sim/vec3';
 
 function flatTerrain(w: number, d: number, h: number): Terrain {
   const heights = new Uint8Array(w * d).fill(h);
-  return { width: w, depth: d, heights };
+  const losHeights = new Uint8Array(w * d).fill(h);
+  const biomes = new Uint8Array(w * d).fill(0);
+  return { width: w, depth: d, heights, losHeights, biomes, trees: [], rocks: [] };
 }
 
 describe('line of sight', () => {
@@ -27,6 +29,7 @@ describe('line of sight', () => {
     // Put a tall wall at z = 20 across the whole map (height 18).
     for (let x = 0; x < 40; x++) {
       t.heights[20 * 40 + x] = 18;
+      t.losHeights[20 * 40 + x] = 18;
     }
     // Ray at y = 10 from z = 5 to z = 35 must be blocked.
     expect(hasLineOfSight(t, vec3(20.5, 10, 5.5), vec3(20.5, 10, 35.5), 50)).toBe(false);
@@ -38,6 +41,7 @@ describe('line of sight', () => {
     const t = flatTerrain(40, 40, 2);
     // Obstacle of height 10 halfway between radar and target.
     t.heights[20 * 40 + 20] = 10;
+    t.losHeights[20 * 40 + 20] = 10;
     // Radar at y = 15, target at y = 12 -> midpoint ray y = 13.5 > 10 -> clear.
     expect(hasLineOfSight(t, vec3(20.5, 15, 10.5), vec3(20.5, 12, 30.5), 40)).toBe(true);
     // Radar at y = 6, target at y = 10 -> midpoint ray y = 8 < 10 -> blocked.
@@ -46,22 +50,26 @@ describe('line of sight', () => {
 
   it('blocks missiles behind the Skyfall mountain ridge and sees them in the open valley', () => {
     const t = generateTerrain();
-    // Radar in the southern-central valley on low ground near x=96, z=130.
-    const rx = 96;
-    const rz = 130;
+    // Radar in the western mountain valley south of the ridge at x=64, z=180.
+    const rx = 64;
+    const rz = 180;
     const radarEye = vec3(rx, heightAt(t, rx, rz) + CONFIG.radar.dishHeight, rz);
 
-    // Missile behind a tall ridge peak at x=60, z=25, y=13 -> blocked by ridge (peaks > 22).
-    expect(hasLineOfSight(t, radarEye, vec3(60, 13, 25), 140)).toBe(false);
+    // Missile behind a tall western ridge peak at x=64, z=35, y=13 -> blocked by ridge (peaks > 28).
+    expect(hasLineOfSight(t, radarEye, vec3(64, 13, 35), 200)).toBe(false);
 
-    // Missile in clear open air near the city at x=96, z=155, y=13 -> clear.
-    expect(hasLineOfSight(t, radarEye, vec3(96, 13, 155), CONFIG.radar.range)).toBe(true);
+    // Missile in clear open air in the southern valley at x=120, z=215, y=13 -> clear from (150, 204).
+    const openEye = vec3(150, heightAt(t, 150, 204) + CONFIG.radar.dishHeight, 204);
+    expect(hasLineOfSight(t, openEye, vec3(120, 13, 215), CONFIG.radar.range)).toBe(true);
   });
 
   it('coverage mask matches hasLineOfSight at missile flight altitude', () => {
     const t = flatTerrain(40, 40, 2);
     // Tall ridge wall at z=20 blocking north half
-    for (let x = 0; x < 40; x++) t.heights[20 * 40 + x] = 20;
+    for (let x = 0; x < 40; x++) {
+      t.heights[20 * 40 + x] = 20;
+      t.losHeights[20 * 40 + x] = 20;
+    }
     const radar = { eyePos: vec3(20.5, 6, 30.5), range: 25 };
     const alt = 10;
     const mask = computeCoverageMask(t, [radar], alt);

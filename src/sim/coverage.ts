@@ -1,5 +1,6 @@
+import { CONFIG } from '../config';
 import { hasRadarDetection } from './los';
-import type { Terrain } from './terrain';
+import { BIOME, type Terrain } from './terrain';
 import type { Vec3 } from './vec3';
 
 export interface CoverageRadarInput {
@@ -10,9 +11,14 @@ export interface CoverageRadarInput {
 }
 
 /**
- * Compute a `width x depth` coverage byte mask (0 = blind, 255 = covered) at
- * `flightAltitude` using the exact same `hasRadarDetection()` / `hasLineOfSight()`
- * function used for missile detection.
+ * Compute a `width x depth` coverage byte mask at `flightAltitude` using the
+ * exact same `hasRadarDetection()` / `hasLineOfSight()` function used for
+ * missile detection (including mountain ridges AND jungle tree canopy!).
+ *
+ * Encoded values:
+ *   0   = blind (blocked by mountains, hills, jungle canopy, FOV, or out of range)
+ *   128 = sea-clutter zone (clear LOS over open sea below clutter altitude; delayed lock)
+ *   255 = full clear radar coverage
  */
 export function computeCoverageMask(
   terrain: Terrain,
@@ -23,6 +29,7 @@ export function computeCoverageMask(
   if (radars.length === 0) return mask;
 
   const target: Vec3 = { x: 0, y: flightAltitude, z: 0 };
+  const isSeaClutterAlt = flightAltitude < CONFIG.terrain.seaClutterMaxAlt;
 
   for (const radar of radars) {
     const r = radar.range;
@@ -40,14 +47,16 @@ export function computeCoverageMask(
       const dz = tz - radar.eyePos.z;
       const dzSq = dz * dz;
       for (let cx = minX; cx <= maxX; cx++) {
-        if (mask[rowOffset + cx] === 255) continue;
+        const idx = rowOffset + cx;
+        if (mask[idx] !== 0) continue;
         const tx = cx + 0.5;
         const dx = tx - radar.eyePos.x;
         if (dx * dx + dzSq > rSq) continue;
         target.x = tx;
         target.z = tz;
         if (hasRadarDetection(terrain, radar.eyePos, target, r, facing, fov)) {
-          mask[rowOffset + cx] = 255;
+          const isSea = terrain.biomes[idx] === BIOME.SEA;
+          mask[idx] = isSea && isSeaClutterAlt ? 128 : 255;
         }
       }
     }

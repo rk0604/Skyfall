@@ -40,9 +40,9 @@ describe('swept hit detection', () => {
     const terrain = generateTerrain();
     const world = createWorld(terrain);
 
-    // Place a radar and a launcher in the central valley near the city approach.
-    placeUnit(world, 'radar', 96, 130);
-    placeUnit(world, 'launcher', 96, 140);
+    // Place a radar and a launcher in the open southern clearing approaching the city.
+    placeUnit(world, 'radar', 150, 204, 'search');
+    placeUnit(world, 'launcher', 136, 218, 'long');
     startWave(world);
 
     const dt = CONFIG.sim.fixedDt;

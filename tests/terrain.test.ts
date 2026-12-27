@@ -16,7 +16,7 @@ describe('terrain', () => {
     const ridgeZ = T.ridge.centerZ;
     const span = T.ridge.wobbleAmp + 4;
     let maxRidge = 0;
-    for (let x = T.sideWallWidth; x < T.width - T.sideWallWidth; x++) {
+    for (let x = T.sideWallWidth; x < T.mountainMaxX; x++) {
       for (let z = ridgeZ - span; z <= ridgeZ + span; z++) maxRidge = Math.max(maxRidge, heightAtCell(t, x, z));
     }
     expect(maxRidge).toBeGreaterThanOrEqual(T.ridge.minPeak);

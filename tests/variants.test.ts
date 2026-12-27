@@ -36,8 +36,8 @@ describe('6B data-driven variants', () => {
     const t = generateTerrain();
     const w = createWorld(t);
 
-    const r1 = placeUnit(w, 'radar', 70, 125, 'fire-control', -0.4);
-    const r2 = placeUnit(w, 'radar', 122, 125, 'fire-control', 0.4);
+    const r1 = placeUnit(w, 'radar', 88, 198, 'fire-control', -0.4);
+    const r2 = placeUnit(w, 'radar', 150, 204, 'fire-control', 0.4);
     expect(r1).not.toBeNull();
     expect(r2).not.toBeNull();
     expect(w.units.filter((u) => u.type === 'radar').length).toBe(2);
@@ -57,13 +57,21 @@ describe('6B data-driven variants', () => {
     const t = generateTerrain();
     const w = createWorld(t);
 
-    // Place a Fire Control radar near the city plateau looking north across all valley approaches.
-    placeUnit(w, 'radar', 96, 152, 'fire-control', 0);
+    // Place radars + auto-fire launchers so the city stays standing while decoys enter coverage.
+    placeUnit(w, 'radar', 88, 198, 'search');
+    placeUnit(w, 'radar', 162, 158, 'mobile');
+    placeUnit(w, 'radar', 194, 198, 'fire-control', 0.35);
+    placeUnit(w, 'launcher', 110, 224, 'short');
+    placeUnit(w, 'launcher', 178, 224, 'short');
+    placeUnit(w, 'launcher', 124, 214, 'long');
+    placeUnit(w, 'launcher', 166, 214, 'long');
+    placeUnit(w, 'launcher', 144, 206, 'high');
+    w.autoFire = true;
     startWave(w);
 
     const dt = CONFIG.sim.fixedDt;
     let sawRevealedDecoy = false;
-    for (let i = 0; i < 60 * 35 && w.phase === 'wave'; i++) {
+    for (let i = 0; i < 60 * 50 && w.phase === 'wave'; i++) {
       stepWorld(w, dt);
       if (w.missiles.some((m) => m.def.isDecoy && m.revealedDecoy)) {
         sawRevealedDecoy = true;
@@ -82,9 +90,9 @@ describe('6B data-driven variants', () => {
     const t = generateTerrain();
     const w = createWorld(t);
 
-    placeUnit(w, 'radar', 96, 125, 'search');
-    placeUnit(w, 'launcher', 90, 135, 'short');
-    placeUnit(w, 'launcher', 102, 135, 'high');
+    placeUnit(w, 'radar', 150, 204, 'search');
+    placeUnit(w, 'launcher', 132, 218, 'short');
+    placeUnit(w, 'launcher', 156, 218, 'high');
     startWave(w);
 
     // Advance until a ballistic missile is flying high above short-range ceiling (> 27m) and tracked.

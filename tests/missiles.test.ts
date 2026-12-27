@@ -65,7 +65,7 @@ describe('missiles', () => {
     // Cannot place on city plateau.
     expect(canPlaceUnit(world, 'radar', CONFIG.city.x, CONFIG.city.z).ok).toBe(false);
 
-    const r1 = placeUnit(world, 'radar', 80, 140);
+    const r1 = placeUnit(world, 'radar', 150, 204);
     expect(r1).not.toBeNull();
     expect(world.budget).toBe(CONFIG.economy.startingBudget - CONFIG.radar.cost);
 
@@ -75,9 +75,9 @@ describe('missiles', () => {
     expect(world.units.length).toBe(0);
 
     // Place again and start wave -> placements lock.
-    placeUnit(world, 'radar', 80, 140);
+    placeUnit(world, 'radar', 150, 204);
     startWave(world);
-    expect(canPlaceUnit(world, 'launcher', 110, 140).ok).toBe(false);
+    expect(canPlaceUnit(world, 'launcher', 132, 218).ok).toBe(false);
   });
 
   it('advances on a fixed timestep until the 4th city hit loses the wave', () => {

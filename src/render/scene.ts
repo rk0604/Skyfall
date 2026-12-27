@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { CONFIG } from '../config';
 import type { Terrain } from '../sim/terrain';
+import { buildEnvironmentProps } from './environmentProps';
 import { buildTerrainChunks, type TerrainChunkGroup } from './terrainMesh';
 import { buildCityModel } from './voxelModels';
 
@@ -29,28 +30,29 @@ export function buildScene(terrain: Terrain): BuiltScene {
   sun.target.position.set(cx, 0, cz);
   sun.castShadow = true;
   sun.shadow.mapSize.set(R.shadowMapSize, R.shadowMapSize);
-  const s = Math.max(terrain.width, terrain.depth) * 0.75;
+  const s = Math.max(terrain.width, terrain.depth) * 0.72;
   sun.shadow.camera.left = -s;
   sun.shadow.camera.right = s;
   sun.shadow.camera.top = s;
   sun.shadow.camera.bottom = -s;
   sun.shadow.camera.near = 1;
-  sun.shadow.camera.far = 200;
+  sun.shadow.camera.far = 420;
   sun.shadow.bias = -0.0005;
   sun.shadow.normalBias = 0.02;
   scene.add(sun, sun.target);
 
   const terrainChunks = buildTerrainChunks(terrain);
   scene.add(terrainChunks.group);
+  scene.add(buildEnvironmentProps(terrain));
 
-  // Large ground plane beyond the map edges so the level never shows hard horizon corners.
+  // Large surrounding sea/horizon plane so the 288x288 coastal theatre blends cleanly.
   const ground = new THREE.Mesh(
-    new THREE.PlaneGeometry(2600, 2600),
-    new THREE.MeshLambertMaterial({ color: 0x3a4d30 }),
+    new THREE.PlaneGeometry(3600, 3600),
+    new THREE.MeshLambertMaterial({ color: 0x0369a1 }),
   );
   ground.rotation.x = -Math.PI / 2;
-  ground.position.set(cx, 0.0, cz);
-  ground.receiveShadow = true;
+  ground.position.set(cx, 0.2, cz);
+  ground.receiveShadow = false;
   scene.add(ground);
 
   const city = buildCityModel();

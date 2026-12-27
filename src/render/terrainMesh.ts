@@ -1,23 +1,24 @@
 import * as THREE from 'three';
 import { hash2 } from '../sim/rng';
-import { heightAtCell, type Terrain } from '../sim/terrain';
+import { BIOME, biomeAtCell, coastlineX, heightAtCell, type Terrain } from '../sim/terrain';
 
-/** Flat colour bands by column height. */
-const BANDS: { maxH: number; color: number }[] = [
-  { maxH: 3, color: 0x7fae4e }, // lowland grass
-  { maxH: 5, color: 0x6c9c42 },
-  { maxH: 7, color: 0x5d8a3a },
-  { maxH: 11, color: 0x7a7347 }, // scrub
-  { maxH: 17, color: 0x8a7d6b }, // rock
-  { maxH: 24, color: 0x9a948c },
-  { maxH: 999, color: 0xeef2f5 }, // snow
+/** Mountain/alpine colour bands by column height. */
+const MOUNTAIN_BANDS: { maxH: number; color: number }[] = [
+  { maxH: 4, color: 0x7fae4e },
+  { maxH: 7, color: 0x6c9c42 },
+  { maxH: 10, color: 0x5d8a3a },
+  { maxH: 15, color: 0x7a7347 },
+  { maxH: 22, color: 0x8a7d6b },
+  { maxH: 28, color: 0x9a948c },
+  { maxH: 999, color: 0xeef2f5 }, // alpine snow
 ];
 
-const CHUNK_SIZE = 32;
+// 48x48 chunks -> 6x6 = 36 chunks on 288x288 (keeps draw calls well under 100!).
+const CHUNK_SIZE = 48;
 
-function bandColor(h: number): THREE.Color {
-  for (const b of BANDS) if (h <= b.maxH) return new THREE.Color(b.color);
-  return new THREE.Color(BANDS[BANDS.length - 1].color);
+function mountainBandColor(h: number): number {
+  for (const b of MOUNTAIN_BANDS) if (h <= b.maxH) return b.color;
+  return MOUNTAIN_BANDS[MOUNTAIN_BANDS.length - 1].color;
 }
 
 export interface TerrainChunkGroup {
@@ -34,18 +35,46 @@ export interface TerrainChunkGroup {
 }
 
 /**
- * Bake a per-column world-space RGBA texture preserving every voxel's exact
- * colour and subtle jitter even after greedy meshing merges large flat regions.
+ * Bake a per-column world-space sRGB texture preserving exact biome palettes
+ * (alpine mountains, sunlit jungle clearings, deep jungle floor, golden beach
+ * sand, turquoise-to-deep ocean) and subtle voxel jitter after greedy meshing.
  */
 function buildTerrainColorTexture(t: Terrain): THREE.DataTexture {
   const data = new Uint8Array(t.width * t.depth * 4);
   const c = new THREE.Color();
 
   for (let cz = 0; cz < t.depth; cz++) {
+    const shoreX = coastlineX(cz + 0.5);
     for (let cx = 0; cx < t.width; cx++) {
       const h = heightAtCell(t, cx, cz);
-      c.copy(bandColor(h));
-      c.offsetHSL(0, 0, (hash2(cx, cz, 99) - 0.5) * 0.06);
+      const b = biomeAtCell(t, cx, cz);
+      const jitter = (hash2(cx, cz, 99) - 0.5) * 0.055;
+
+      if (b === BIOME.SEA) {
+        // Shallow turquoise surf near shore blending into deep ocean blue.
+        const distSea = Math.max(0, cx + 0.5 - shoreX);
+        if (distSea < 5) c.setHex(0x67e8f9); // foamy surf edge
+        else if (distSea < 18) c.setHex(0x0ea5e9);
+        else if (distSea < 42) c.setHex(0x0284c7);
+        else c.setHex(0x0369a1);
+        c.offsetHSL(0, 0, jitter * 0.65);
+      } else if (b === BIOME.BEACH) {
+        c.setHex(h <= 2 ? 0xf3dfa2 : 0xe9cf86);
+        c.offsetHSL(0, 0, jitter * 0.8);
+      } else if (b === BIOME.JUNGLE_CANOPY) {
+        c.setHex(0x2d5a27); // rich shaded jungle floor under canopy
+        c.offsetHSL(0, 0, jitter);
+      } else if (b === BIOME.JUNGLE_CLEARING) {
+        c.setHex(h > 10 ? 0x6f7a52 : 0x7cb342); // bright sunlit clearing grass
+        c.offsetHSL(0, 0, jitter);
+      } else if (b === BIOME.CITY) {
+        c.setHex(0x7ca655);
+        c.offsetHSL(0, 0, jitter * 0.5);
+      } else {
+        c.setHex(mountainBandColor(h));
+        c.offsetHSL(0, 0, jitter);
+      }
+
       c.convertLinearToSRGB();
       const idx = (cz * t.width + cx) * 4;
       data[idx] = Math.round(Math.min(1, Math.max(0, c.r)) * 255);
@@ -76,7 +105,7 @@ function buildCoverageTexture(t: Terrain): { tex: THREE.DataTexture; data: Uint8
 
 /**
  * Cheap Lambert material patched via onBeforeCompile to sample per-voxel
- * colours and optional baked radar coverage in world space.
+ * colours and tri-state radar coverage (blind / sea-clutter / clear).
  */
 function createTerrainMaterial(
   t: Terrain,
@@ -85,7 +114,7 @@ function createTerrainMaterial(
   uniformsOut: { uHasCoverage: { value: number } },
 ): THREE.MeshLambertMaterial {
   const mat = new THREE.MeshLambertMaterial({ color: 0xffffff });
-  mat.customProgramCacheKey = () => 'skyfall-voxel-terrain-v1';
+  mat.customProgramCacheKey = () => 'skyfall-voxel-terrain-v2';
 
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uTerrainColorTex = { value: colorTex };
@@ -130,8 +159,17 @@ function createTerrainMaterial(
         vec3 finalCol = baseCol * shade;
         if (uHasCoverage > 0.5) {
           float cov = texture2D(uCoverageTex, voxelUv).r;
-          // Subtle cyan tint on radar-covered cells, slight dimming in blind spots.
-          finalCol = mix(finalCol * 0.84, mix(finalCol, vec3(0.22, 0.74, 0.97), 0.22), cov);
+          if (cov > 0.75) {
+            // Clear radar coverage
+            finalCol = mix(finalCol, vec3(0.22, 0.78, 0.98), 0.22);
+          } else if (cov > 0.25) {
+            // Sea wave-clutter zone (delayed low-altitude detection)
+            float stripe = step(0.5, fract((voxelCell.x + voxelCell.y) * 0.125));
+            finalCol = mix(finalCol, vec3(0.96, 0.72, 0.18), 0.16 + stripe * 0.12);
+          } else {
+            // Radar blind spot (behind mountain ridges or inside jungle canopy)
+            finalCol *= 0.80;
+          }
         }
         diffuseColor.rgb *= finalCol;`,
       );
@@ -140,7 +178,6 @@ function createTerrainMaterial(
   return mat;
 }
 
-/** Build one greedy-meshed chunk covering [x0..x0+w) x [z0..z0+d). */
 function buildChunkGeometry(t: Terrain, x0: number, z0: number, cw: number, cd: number): THREE.BufferGeometry {
   const positions: number[] = [];
   const normals: number[] = [];
@@ -167,13 +204,11 @@ function buildChunkGeometry(t: Terrain, x0: number, z0: number, cw: number, cd: 
       if (visited[lz * cw + lx]) continue;
       const h = heightAtCell(t, x0 + lx, z0 + lz);
 
-      // Expand width along +X.
       let w = 1;
       while (lx + w < cw && !visited[lz * cw + (lx + w)] && heightAtCell(t, x0 + lx + w, z0 + lz) === h) {
         w++;
       }
 
-      // Expand depth along +Z.
       let d = 1;
       outer: while (lz + d < cd) {
         for (let k = 0; k < w; k++) {
@@ -194,7 +229,6 @@ function buildChunkGeometry(t: Terrain, x0: number, z0: number, cw: number, cd: 
       const X1 = X0 + w;
       const Z0 = z0 + lz;
       const Z1 = Z0 + d;
-      // CCW when viewed from +Y.
       pushQuad(X0, h, Z0, X0, h, Z1, X1, h, Z1, X1, h, Z0, 0, 1, 0);
     }
   }
@@ -203,7 +237,6 @@ function buildChunkGeometry(t: Terrain, x0: number, z0: number, cw: number, cd: 
   for (let lx = 0; lx < cw; lx++) {
     const cx = x0 + lx;
 
-    // +X faces (cliff facing east)
     let lz = 0;
     while (lz < cd) {
       const h = heightAtCell(t, cx, z0 + lz);
@@ -229,7 +262,6 @@ function buildChunkGeometry(t: Terrain, x0: number, z0: number, cw: number, cd: 
       lz += span;
     }
 
-    // -X faces (cliff facing west)
     lz = 0;
     while (lz < cd) {
       const h = heightAtCell(t, cx, z0 + lz);
@@ -260,7 +292,6 @@ function buildChunkGeometry(t: Terrain, x0: number, z0: number, cw: number, cd: 
   for (let lz = 0; lz < cd; lz++) {
     const cz = z0 + lz;
 
-    // +Z faces (cliff facing south)
     let lx = 0;
     while (lx < cw) {
       const h = heightAtCell(t, x0 + lx, cz);
@@ -286,7 +317,6 @@ function buildChunkGeometry(t: Terrain, x0: number, z0: number, cw: number, cd: 
       lx += span;
     }
 
-    // -Z faces (cliff facing north)
     lx = 0;
     while (lx < cw) {
       const h = heightAtCell(t, x0 + lx, cz);
@@ -323,8 +353,8 @@ function buildChunkGeometry(t: Terrain, x0: number, z0: number, cw: number, cd: 
 }
 
 /**
- * Builds the terrain as frustum-culled 32x32 greedy-meshed chunks containing
- * only exposed faces, with per-voxel colour variation via a world-space texture.
+ * Builds the terrain as frustum-culled greedy-meshed chunks containing only
+ * exposed faces, with per-voxel biome colours and radar coverage via texture.
  */
 export function buildTerrainChunks(t: Terrain): TerrainChunkGroup {
   const group = new THREE.Group();
