@@ -10,8 +10,21 @@ import {
 } from './catalog';
 import { segmentHitsTerrain, sweptSphereHit } from './collision';
 import { hasRadarDetection } from './los';
-import { createWave, sampleRoute, type Missile } from './missiles';
+import { createWave, sampleRoute, type BridgeTargetSpec, type Missile } from './missiles';
 import { mulberry32 } from './rng';
+import {
+  bridgeMidpoint,
+  buildRouteToLauncher,
+  commitRoadSegment,
+  computeShortestPathTree,
+  createRoadGraph,
+  destroyBridgeEdge,
+  getIntactBridges,
+  repairAllBridges,
+  type CachedRoadTree,
+  type ResupplyRoute,
+  type RoadGraph,
+} from './roads';
 import { BIOME, biomeAt, heightAt, losHeightAt, type Terrain } from './terrain';
 import {
   addVec3,
@@ -30,6 +43,8 @@ export type GamePhase = 'setup' | 'wave' | 'won' | 'lost';
 export type UnitType = 'radar' | 'launcher';
 export type InterceptorStatus = 'flying' | 'detonated' | 'expired' | 'crashed';
 export type ExplosionKind = 'intercept' | 'city' | 'dud';
+export type LauncherResupplyState = 'idle' | 'no-route' | 'en-route' | 'reloading';
+export type TruckStatus = 'en-route' | 'reloading' | 'returning' | 'done' | 'destroyed';
 
 export interface PlacedUnit {
   readonly id: number;
@@ -49,6 +64,30 @@ export interface PlacedUnit {
   readonly fovDeg: number;
   ammo: number;
   readonly maxAmmo: number;
+  /** Resupply state for launchers (7C). */
+  resupplyState: LauncherResupplyState;
+  assignedTruckId: number | null;
+  reloadTimer: number;
+  resupplyCooldown: number;
+  hasRoadRoute: boolean;
+  estimatedTripSec: number;
+}
+
+export interface ResupplyTruck {
+  readonly id: number;
+  readonly targetLauncherId: number;
+  status: TruckStatus;
+  pos: Vec3;
+  prevPos: Vec3;
+  dir: Vec3;
+  waypoints: Vec3[];
+  waypointEdgeIds: number[];
+  edgeIds: number[];
+  wpIndex: number;
+  currentEdgeId: number;
+  remainingDist: number;
+  reloadTimer: number;
+  routeVersion: number;
 }
 
 export interface Interceptor {
@@ -103,9 +142,22 @@ export interface SimWorld {
   explosions: SimExplosion[];
   nextExplosionId: number;
   cityHits: number;
+  /** 7C Road/bridge graph, cached route tree (recomputed ONLY when network changes), and trucks. */
+  roadGraph: RoadGraph;
+  roadTree: CachedRoadTree;
+  lastCachedRoadVersion: number;
+  routeRecomputeCount: number;
+  launcherRoutes: Map<number, ResupplyRoute | null>;
+  roadUndoStack: { edgeIds: number[]; cost: number }[];
+  trucks: ResupplyTruck[];
+  nextTruckId: number;
+  bridgesDestroyed: number;
+  trucksDestroyed: number;
 }
 
 export function createWorld(terrain: Terrain): SimWorld {
+  const roadGraph = createRoadGraph(terrain);
+  const roadTree = computeShortestPathTree(roadGraph);
   return {
     terrain,
     phase: 'setup',
@@ -126,6 +178,16 @@ export function createWorld(terrain: Terrain): SimWorld {
     explosions: [],
     nextExplosionId: 1,
     cityHits: 0,
+    roadGraph,
+    roadTree,
+    lastCachedRoadVersion: roadGraph.version,
+    routeRecomputeCount: 1,
+    launcherRoutes: new Map(),
+    roadUndoStack: [],
+    trucks: [],
+    nextTruckId: 1,
+    bridgesDestroyed: 0,
+    trucksDestroyed: 0,
   };
 }
 
@@ -150,8 +212,181 @@ export function cityHealth(world: SimWorld): number {
 }
 
 /**
+ * Recompute shortest-path tree and cached launcher routes ONLY when the road
+ * network version has changed (road built, bridge destroyed, bridge repaired).
+ */
+export function syncRoadRouteCache(world: SimWorld): boolean {
+  if (world.lastCachedRoadVersion === world.roadGraph.version) {
+    return false;
+  }
+
+  world.roadTree = computeShortestPathTree(world.roadGraph);
+  world.lastCachedRoadVersion = world.roadGraph.version;
+  world.routeRecomputeCount += 1;
+
+  for (const u of world.units) {
+    if (u.type !== 'launcher') continue;
+    const route = buildRouteToLauncher(world.roadGraph, world.roadTree, world.terrain, u.pos);
+    world.launcherRoutes.set(u.id, route);
+    u.hasRoadRoute = route !== null;
+    u.estimatedTripSec = route ? route.estimatedSec : 0;
+  }
+
+  // Revalidate active trucks against the updated road/bridge graph.
+  for (const truck of world.trucks) {
+    if (truck.status !== 'en-route' && truck.status !== 'returning') continue;
+    // Check if any remaining edge along the truck's planned path is now destroyed.
+    const remainingBroken = truck.waypointEdgeIds
+      .slice(Math.max(0, truck.wpIndex))
+      .some((eid) => {
+        if (eid < 0) return false;
+        const e = world.roadGraph.edges.find((ed) => ed.id === eid);
+        return e?.destroyed === true;
+      });
+    if (!remainingBroken) continue;
+
+    if (truck.status === 'returning') {
+      // Returning truck blocked by blown bridge terminates cleanly.
+      truck.status = 'done';
+      continue;
+    }
+
+    // En-route truck blocked: try alternate cached route if one exists; else abort delivery.
+    const launcher = world.units.find((u) => u.id === truck.targetLauncherId);
+    const newRoute = launcher ? world.launcherRoutes.get(launcher.id) ?? null : null;
+    if (!launcher || !newRoute) {
+      truck.status = 'done';
+      if (launcher && launcher.assignedTruckId === truck.id) {
+        launcher.assignedTruckId = null;
+        if (launcher.ammo === 0) launcher.resupplyState = 'no-route';
+      }
+    } else {
+      // Reroute truck from nearest reachable point on the alternate intact route.
+      let bestIdx = 0;
+      let bestD = Infinity;
+      for (let i = 0; i < newRoute.waypoints.length; i++) {
+        const d = distSqVec3(truck.pos, newRoute.waypoints[i]);
+        if (d < bestD) {
+          bestD = d;
+          bestIdx = i;
+        }
+      }
+      truck.waypoints = [cloneVec3(truck.pos), ...newRoute.waypoints.slice(bestIdx).map(cloneVec3)];
+      truck.waypointEdgeIds = [-1, ...newRoute.waypointEdgeIds.slice(bestIdx)];
+      truck.edgeIds = [...newRoute.edgeIds];
+      truck.wpIndex = 1;
+      truck.routeVersion = world.roadGraph.version;
+      truck.remainingDist = computePolylineRemaining(truck.waypoints, truck.wpIndex, truck.pos);
+    }
+  }
+
+  return true;
+}
+
+function computePolylineRemaining(waypoints: readonly Vec3[], wpIndex: number, curPos: Vec3): number {
+  if (wpIndex >= waypoints.length) return 0;
+  let dist = Math.hypot(waypoints[wpIndex].x - curPos.x, waypoints[wpIndex].z - curPos.z);
+  for (let i = wpIndex; i < waypoints.length - 1; i++) {
+    dist += Math.hypot(waypoints[i + 1].x - waypoints[i].x, waypoints[i + 1].z - waypoints[i].z);
+  }
+  return dist;
+}
+
+/**
+ * Place a road (and automatic river bridges if crossing BIOME.RIVER) between two
+ * world points. Allowed during both setup AND mid-wave, paid from `world.budget`.
+ */
+export function placeRoadSegment(
+  world: SimWorld,
+  ax: number,
+  az: number,
+  bx: number,
+  bz: number,
+): { ok: boolean; reason?: string; cost: number; endNodeId?: number; bridgeCount: number } {
+  if (world.phase !== 'setup' && world.phase !== 'wave') {
+    return { ok: false, reason: 'Cannot build roads after wave ends', cost: 0, bridgeCount: 0 };
+  }
+  const res = commitRoadSegment(world.roadGraph, world.terrain, ax, az, bx, bz, world.budget);
+  if (!res.ok) {
+    return { ok: false, reason: res.reason, cost: 0, bridgeCount: 0 };
+  }
+  world.budget -= res.cost;
+  if (world.phase === 'setup') {
+    world.roadUndoStack.push({ edgeIds: res.addedEdgeIds, cost: res.cost });
+  }
+  syncRoadRouteCache(world);
+  return {
+    ok: true,
+    cost: res.cost,
+    endNodeId: res.endNodeId,
+    bridgeCount: res.evaluation.bridgeCount,
+  };
+}
+
+/** Undo the last placed road segment during setup, refunding its cost and updating routes. */
+export function undoLastRoad(world: SimWorld): boolean {
+  if (world.phase !== 'setup' || world.roadUndoStack.length === 0) return false;
+  const last = world.roadUndoStack.pop()!;
+  const removeSet = new Set(last.edgeIds);
+  world.roadGraph.edges = world.roadGraph.edges.filter((e) => !removeSet.has(e.id));
+  // Prune orphaned non-depot nodes no longer referenced by any edge.
+  const usedNodes = new Set<number>([world.roadGraph.depotNodeId]);
+  for (const e of world.roadGraph.edges) {
+    usedNodes.add(e.a);
+    usedNodes.add(e.b);
+  }
+  world.roadGraph.nodes = world.roadGraph.nodes.filter((n) => usedNodes.has(n.id));
+  world.roadGraph.version++;
+  world.budget += last.cost;
+  syncRoadRouteCache(world);
+  return true;
+}
+
+/** Destroy an intact bridge, wreck any truck currently on it, and trigger one route recalculation. */
+export function destroyBridge(world: SimWorld, edgeId: number): boolean {
+  const edge = destroyBridgeEdge(world.roadGraph, edgeId);
+  if (!edge) return false;
+  world.bridgesDestroyed += 1;
+  const mid = bridgeMidpoint(world.roadGraph, edge);
+  pushExplosion(world, mid, 'city');
+
+  // Any truck currently driving across the destroyed bridge is destroyed too.
+  for (const truck of world.trucks) {
+    if (
+      (truck.status === 'en-route' || truck.status === 'returning') &&
+      truck.currentEdgeId === edgeId
+    ) {
+      destroyTruck(world, truck.id);
+    }
+  }
+
+  syncRoadRouteCache(world);
+  return true;
+}
+
+/** Destroy an active resupply truck (from missile blast or blown bridge). */
+export function destroyTruck(world: SimWorld, truckId: number): boolean {
+  const truck = world.trucks.find((t) => t.id === truckId);
+  if (!truck || truck.status === 'destroyed' || truck.status === 'done') return false;
+  truck.status = 'destroyed';
+  world.trucksDestroyed += 1;
+  pushExplosion(world, truck.pos, 'intercept');
+
+  const launcher = world.units.find((u) => u.id === truck.targetLauncherId);
+  if (launcher && launcher.assignedTruckId === truck.id) {
+    launcher.assignedTruckId = null;
+    launcher.reloadTimer = 0;
+    launcher.resupplyCooldown = CONFIG.resupply.truckRespawnDelaySec;
+    if (launcher.ammo === 0) {
+      launcher.resupplyState = launcher.hasRoadRoute ? 'idle' : 'no-route';
+    }
+  }
+  return true;
+}
+
+/**
  * Validate placement. Multiple radars and launchers are allowed as long as
- * budget, map bounds, city clearance, and unit spacing are satisfied.
+ * budget, map bounds, city/depot clearance, biome, and unit spacing are satisfied.
  */
 export function canPlaceUnit(
   world: SimWorld,
@@ -174,7 +409,6 @@ export function canPlaceUnit(
     return { ok: false, reason: 'Out of bounds' };
   }
 
-  // Landscape placement rules: no units in open sea, rivers, or dense jungle canopy.
   const biome = biomeAt(world.terrain, x, z);
   if (biome === BIOME.SEA) {
     return { ok: false, reason: 'Cannot place in open sea' };
@@ -189,6 +423,11 @@ export function canPlaceUnit(
   const cityDist = Math.hypot(x - CONFIG.city.x, z - CONFIG.city.z);
   if (cityDist < CONFIG.city.hitRadius + CONFIG.economy.cityNoBuildPadding) {
     return { ok: false, reason: 'Too close to city' };
+  }
+
+  const depotDist = Math.hypot(x - CONFIG.depot.x, z - CONFIG.depot.z);
+  if (depotDist < 22) {
+    return { ok: false, reason: 'Too close to supply depot' };
   }
 
   for (const u of world.units) {
@@ -229,6 +468,12 @@ export function placeUnit(
       fovDeg: def.fovDeg,
       ammo: 0,
       maxAmmo: 0,
+      resupplyState: 'idle',
+      assignedTruckId: null,
+      reloadTimer: 0,
+      resupplyCooldown: 0,
+      hasRoadRoute: false,
+      estimatedTripSec: 0,
     };
     world.units.push(unit);
     world.budget -= def.cost;
@@ -237,12 +482,14 @@ export function placeUnit(
 
   const icId = (variantId as InterceptorVariantId) ?? 'long';
   const def = getInterceptorDef(icId);
+  const pos = vec3(x, groundY, z);
+  const route = buildRouteToLauncher(world.roadGraph, world.roadTree, world.terrain, pos);
   const unit: PlacedUnit = {
     id: world.nextUnitId++,
     type: 'launcher',
     variantId: icId,
     interceptorDef: def,
-    pos: vec3(x, groundY, z),
+    pos,
     eyePos: vec3(x, groundY + 7.5, z),
     range: def.range,
     cost: def.cost,
@@ -250,8 +497,15 @@ export function placeUnit(
     fovDeg: 360,
     ammo: def.ammoPerLauncher,
     maxAmmo: def.ammoPerLauncher,
+    resupplyState: 'idle',
+    assignedTruckId: null,
+    reloadTimer: 0,
+    resupplyCooldown: 0,
+    hasRoadRoute: route !== null,
+    estimatedTripSec: route ? route.estimatedSec : 0,
   };
   world.units.push(unit);
+  world.launcherRoutes.set(unit.id, route);
   world.budget -= def.cost;
   return unit;
 }
@@ -259,6 +513,7 @@ export function placeUnit(
 export function undoLastUnit(world: SimWorld): PlacedUnit | null {
   if (world.phase !== 'setup' || world.units.length === 0) return null;
   const removed = world.units.pop()!;
+  world.launcherRoutes.delete(removed.id);
   world.budget += removed.cost;
   return removed;
 }
@@ -269,24 +524,43 @@ export function removeUnitById(world: SimWorld, unitId: number): PlacedUnit | nu
   const idx = world.units.findIndex((u) => u.id === unitId);
   if (idx === -1) return null;
   const [removed] = world.units.splice(idx, 1);
+  world.launcherRoutes.delete(removed.id);
   world.budget += removed.cost;
   return removed;
 }
 
-/** Start (or redo) the wave using the currently placed units. */
+/** Start (or redo) the wave using the currently placed units & road network. */
 export function startWave(world: SimWorld): boolean {
+  repairAllBridges(world.roadGraph);
+  syncRoadRouteCache(world);
+
+  const bridgeTargets: BridgeTargetSpec[] = getIntactBridges(world.roadGraph).map((b) => ({
+    edgeId: b.id,
+    pos: bridgeMidpoint(world.roadGraph, b),
+  }));
+
   world.phase = 'wave';
   world.time = 0;
   world.cityHits = 0;
+  world.bridgesDestroyed = 0;
+  world.trucksDestroyed = 0;
   world.paused = false;
   world.autoFireTimer = 0;
   world.rng = mulberry32(CONFIG.missiles.spawnSeed + 99);
-  world.missiles = createWave(world.terrain);
+  world.missiles = createWave(world.terrain, bridgeTargets);
   world.interceptors = [];
   world.interceptorsFired = 0;
   world.explosions = [];
+  world.trucks = [];
+
   for (const u of world.units) {
-    if (u.type === 'launcher') u.ammo = u.maxAmmo;
+    if (u.type === 'launcher') {
+      u.ammo = u.maxAmmo;
+      u.resupplyState = 'idle';
+      u.assignedTruckId = null;
+      u.reloadTimer = 0;
+      u.resupplyCooldown = 0;
+    }
   }
   if (ammoRemainingByVariant(world, world.selectedInterceptor) === 0) {
     const available = INTERCEPTOR_CATALOG.find((ic) => ammoRemainingByVariant(world, ic.id) > 0);
@@ -295,24 +569,36 @@ export function startWave(world: SimWorld): boolean {
   return true;
 }
 
-/** Return to setup phase while preserving all currently placed units & remaining budget. */
+/** Return to setup phase while preserving all currently placed units, roads & remaining budget. */
 export function returnToSetupKeepLayout(world: SimWorld): void {
+  repairAllBridges(world.roadGraph);
+  syncRoadRouteCache(world);
+
   world.phase = 'setup';
   world.time = 0;
   world.paused = false;
   world.slowMo = false;
   world.autoFireTimer = 0;
   world.cityHits = 0;
+  world.bridgesDestroyed = 0;
+  world.trucksDestroyed = 0;
   world.missiles = createWave(world.terrain);
   world.interceptors = [];
   world.interceptorsFired = 0;
   world.explosions = [];
+  world.trucks = [];
   for (const u of world.units) {
-    if (u.type === 'launcher') u.ammo = u.maxAmmo;
+    if (u.type === 'launcher') {
+      u.ammo = u.maxAmmo;
+      u.resupplyState = 'idle';
+      u.assignedTruckId = null;
+      u.reloadTimer = 0;
+      u.resupplyCooldown = 0;
+    }
   }
 }
 
-/** Reset completely back to setup phase with full budget and no placed units. */
+/** Reset completely back to setup phase with full budget, no units, and clean depot road graph. */
 export function resetToSetup(world: SimWorld): void {
   world.phase = 'setup';
   world.budget = CONFIG.economy.startingBudget;
@@ -323,10 +609,19 @@ export function resetToSetup(world: SimWorld): void {
   world.slowMo = false;
   world.autoFireTimer = 0;
   world.cityHits = 0;
+  world.bridgesDestroyed = 0;
+  world.trucksDestroyed = 0;
   world.missiles = createWave(world.terrain);
   world.interceptors = [];
   world.interceptorsFired = 0;
   world.explosions = [];
+  world.trucks = [];
+  world.nextTruckId = 1;
+  world.roadGraph = createRoadGraph(world.terrain);
+  world.roadTree = computeShortestPathTree(world.roadGraph);
+  world.lastCachedRoadVersion = world.roadGraph.version;
+  world.launcherRoutes = new Map();
+  world.roadUndoStack = [];
 }
 
 /** Swap in a newly generated seeded terrain and reset the world cleanly to setup. */
@@ -351,6 +646,18 @@ export function ammoRemainingByVariant(world: SimWorld, variantId: InterceptorVa
     if (u.type === 'launcher' && u.variantId === variantId) sum += u.ammo;
   }
   return sum;
+}
+
+/** Helper to get the live resupply truck assigned to a launcher (if any). */
+export function getLauncherTruck(world: SimWorld, launcher: PlacedUnit): ResupplyTruck | null {
+  if (launcher.assignedTruckId === null) return null;
+  return (
+    world.trucks.find(
+      (t) =>
+        t.id === launcher.assignedTruckId &&
+        (t.status === 'en-route' || t.status === 'reloading'),
+    ) ?? null
+  );
 }
 
 function evaluateRadarTracking(
@@ -415,7 +722,6 @@ export function fireInterceptor(
       blockedByAlt = true;
       continue;
     }
-    // Check horizontal engagement range so high-altitude targets inside the ring are reachable.
     const dxL = u.eyePos.x - targetPos.x;
     const dzL = u.eyePos.z - targetPos.z;
     const dSq = dxL * dxL + dzL * dzL;
@@ -442,7 +748,7 @@ export function fireInterceptor(
 
   const startPos = cloneVec3(bestLauncher.eyePos);
   const toTarget = normalizeVec3(subVec3(targetPos, startPos));
-  const minUp = def.maxAltitude >= 60 ? 0.72 : 0.48;
+  const minUp = def.maxAltitude >= 120 ? 0.72 : 0.48;
   const launchDir = normalizeVec3(vec3(toTarget.x, Math.max(minUp, toTarget.y + 0.35), toTarget.z));
 
   const interceptor: Interceptor = {
@@ -489,10 +795,6 @@ function steerDirection(cur: Vec3, desired: Vec3, maxAngle: number): Vec3 {
   return normalizeVec3(addVec3(scaleVec3(cur, w0), scaleVec3(desired, w1)));
 }
 
-/**
- * Trigger a sideways evasive jink when a flying interceptor enters `dodgeTriggerDist`.
- * Uses seeded PRNG for repeatable runs while preferring the terrain-clear side.
- */
 function maybeTriggerEvasiveDodge(world: SimWorld, m: Missile): void {
   if (m.def.maxDodges <= 0 || m.dodgesRemaining <= 0 || m.dodgeCooldown > 0) return;
 
@@ -504,7 +806,6 @@ function maybeTriggerEvasiveDodge(world: SimWorld, m: Missile): void {
     if (ic.status !== 'flying') continue;
     const dSq = distSqVec3(ic.pos, m.pos);
     if (dSq < closestDistSq) {
-      // Only dodge interceptors actually closing toward this missile.
       const toMissile = subVec3(m.pos, ic.pos);
       if (dotVec3(ic.dir, toMissile) > 0) {
         closestDistSq = dSq;
@@ -515,14 +816,12 @@ function maybeTriggerEvasiveDodge(world: SimWorld, m: Missile): void {
 
   if (!closestThreatIc) return;
 
-  // Lateral jink vector perpendicular to the incoming interceptor's horizontal approach.
   const ax = m.pos.x - closestThreatIc.pos.x;
   const az = m.pos.z - closestThreatIc.pos.z;
   const hLen = Math.hypot(ax, az) || 1;
   const leftX = -az / hLen;
   const leftZ = ax / hLen;
 
-  // Check terrain clearance on left vs right side; fall back to seeded PRNG if both are clear.
   const probe = m.def.dodgeImpulse * 0.85;
   const leftClear =
     m.pos.y - heightAt(world.terrain, m.pos.x + leftX * probe, m.pos.z + leftZ * probe);
@@ -543,14 +842,9 @@ function maybeTriggerEvasiveDodge(world: SimWorld, m: Missile): void {
   m.speedMult *= 1 - m.def.dodgeSpeedLoss;
   m.speed = m.def.speed * m.speedMult;
 
-  // Visible thruster puff at the moment of the jink.
   pushExplosion(world, m.pos, 'dud');
 }
 
-/**
- * Automated engagement: ignores revealed decoys, picks cheapest capable variant,
- * and fires a staggered 2nd shot on revealed evasive threats so auto-fire can beat them.
- */
 function runAutoFire(world: SimWorld, dt: number): void {
   if (!world.autoFire) return;
   if (world.autoFireTimer > 0) {
@@ -564,7 +858,6 @@ function runAutoFire(world: SimWorld, dt: number): void {
       if (m.status !== 'flying' || !m.tracked || m.revealedDecoy) return false;
       const chasing = activeInterceptorsFor(world, m.id);
       if (chasing.length === 0) return true;
-      // Allow a staggered 2nd interceptor against evasive threats with dodges left.
       if (m.def.maxDodges > 0 && m.dodgesRemaining > 0 && chasing.length === 1) {
         return chasing[0].age >= 0.65;
       }
@@ -589,15 +882,163 @@ function runAutoFire(world: SimWorld, dt: number): void {
   }
 }
 
+/** Dispatch and step resupply trucks along cached road routes + handle launcher reloading. */
+function stepResupply(world: SimWorld, dt: number): void {
+  const speed = CONFIG.resupply.truckSpeed;
+
+  // 1. Check empty launchers and dispatch trucks from the depot if a cached route exists.
+  for (const u of world.units) {
+    if (u.type !== 'launcher') continue;
+    if (u.resupplyCooldown > 0) {
+      u.resupplyCooldown = Math.max(0, u.resupplyCooldown - dt);
+    }
+
+    if (u.ammo > 0) {
+      u.resupplyState = 'idle';
+      u.reloadTimer = 0;
+      continue;
+    }
+
+    const activeTruck = getLauncherTruck(world, u);
+    if (activeTruck) {
+      u.resupplyState = activeTruck.status === 'reloading' ? 'reloading' : 'en-route';
+      continue;
+    }
+
+    const route = world.launcherRoutes.get(u.id) ?? null;
+    if (!route || route.waypoints.length < 2) {
+      u.hasRoadRoute = false;
+      u.resupplyState = 'no-route';
+      continue;
+    }
+
+    u.hasRoadRoute = true;
+    if (u.resupplyCooldown > 0) {
+      u.resupplyState = 'idle';
+      continue;
+    }
+
+    // Spawn a resupply truck at the city depot along the cached road route!
+    const wps = route.waypoints.map(cloneVec3);
+    const startDir = normalizeVec3(subVec3(wps[1], wps[0]));
+    const truck: ResupplyTruck = {
+      id: world.nextTruckId++,
+      targetLauncherId: u.id,
+      status: 'en-route',
+      pos: cloneVec3(wps[0]),
+      prevPos: cloneVec3(wps[0]),
+      dir: startDir,
+      waypoints: wps,
+      waypointEdgeIds: [...route.waypointEdgeIds],
+      edgeIds: [...route.edgeIds],
+      wpIndex: 1,
+      currentEdgeId: route.waypointEdgeIds[1] ?? -1,
+      remainingDist: route.totalLength,
+      reloadTimer: 0,
+      routeVersion: world.roadGraph.version,
+    };
+    world.trucks.push(truck);
+    u.assignedTruckId = truck.id;
+    u.resupplyState = 'en-route';
+  }
+
+  // 2. Advance active trucks along their road polyline or count down reload timer.
+  for (const truck of world.trucks) {
+    if (truck.status === 'done' || truck.status === 'destroyed') continue;
+
+    truck.prevPos = cloneVec3(truck.pos);
+
+    if (truck.status === 'reloading') {
+      const launcher = world.units.find((u) => u.id === truck.targetLauncherId);
+      truck.reloadTimer = Math.max(0, truck.reloadTimer - dt);
+      if (launcher) {
+        launcher.reloadTimer = truck.reloadTimer;
+        launcher.resupplyState = 'reloading';
+      }
+      if (truck.reloadTimer <= 0) {
+        if (launcher) {
+          launcher.ammo = launcher.maxAmmo;
+          launcher.assignedTruckId = null;
+          launcher.resupplyState = 'idle';
+          launcher.reloadTimer = 0;
+        }
+        // Reverse waypoints to drive back to the supply depot!
+        truck.status = 'returning';
+        truck.waypoints = [...truck.waypoints].reverse().map(cloneVec3);
+        truck.waypointEdgeIds = [...truck.waypointEdgeIds].reverse();
+        truck.wpIndex = 1;
+        truck.remainingDist = computePolylineRemaining(truck.waypoints, 1, truck.pos);
+      }
+      continue;
+    }
+
+    let stepBudget = speed * dt;
+    while (stepBudget > 0 && truck.wpIndex < truck.waypoints.length) {
+      const nextWp = truck.waypoints[truck.wpIndex];
+      const dx = nextWp.x - truck.pos.x;
+      const dz = nextWp.z - truck.pos.z;
+      const segDist = Math.hypot(dx, dz);
+
+      const edgeId = truck.waypointEdgeIds[truck.wpIndex] ?? -1;
+      // Double-check the edge ahead isn't destroyed (safety guard).
+      if (edgeId >= 0) {
+        const edge = world.roadGraph.edges.find((e) => e.id === edgeId);
+        if (edge?.destroyed) {
+          truck.status = 'done';
+          break;
+        }
+      }
+      truck.currentEdgeId = edgeId;
+
+      if (segDist <= stepBudget || segDist < 1e-4) {
+        truck.pos = cloneVec3(nextWp);
+        stepBudget -= segDist;
+        truck.wpIndex += 1;
+      } else {
+        const frac = stepBudget / segDist;
+        const nx = truck.pos.x + dx * frac;
+        const nz = truck.pos.z + dz * frac;
+        const ny = truck.pos.y + (nextWp.y - truck.pos.y) * frac;
+        truck.dir = normalizeVec3(vec3(dx, nextWp.y - truck.pos.y, dz));
+        truck.pos = vec3(nx, ny, nz);
+        stepBudget = 0;
+      }
+    }
+
+    if (truck.status === 'done') continue;
+
+    truck.remainingDist = computePolylineRemaining(truck.waypoints, truck.wpIndex, truck.pos);
+
+    if (truck.wpIndex >= truck.waypoints.length) {
+      if (truck.status === 'en-route') {
+        truck.status = 'reloading';
+        truck.reloadTimer = CONFIG.resupply.reloadTimeSec;
+        truck.remainingDist = 0;
+        const launcher = world.units.find((u) => u.id === truck.targetLauncherId);
+        if (launcher) {
+          launcher.resupplyState = 'reloading';
+          launcher.reloadTimer = truck.reloadTimer;
+        }
+      } else if (truck.status === 'returning') {
+        truck.status = 'done';
+      }
+    }
+  }
+}
+
 /** Advance simulation by one fixed timestep `dt` (seconds). */
 export function stepWorld(world: SimWorld, dt: number): void {
   if (world.paused || world.phase !== 'wave') return;
   world.time += dt;
 
+  // Only recalculate routes if the road network actually changed.
+  syncRoadRouteCache(world);
+
   const city = CONFIG.city;
+  const maxAlt = CONFIG.airspace.maxAltitude;
   const maxMissileTrail = CONFIG.missiles.trailPoints;
 
-  // 1. Advance incoming threats, evasive jinks, radar tracking & decoy/dodge reveal.
+  // 1. Advance incoming threats, evasive jinks, radar tracking, city & bridge impacts.
   for (const m of world.missiles) {
     if (m.status === 'impacted' || m.status === 'destroyed') {
       m.tracked = false;
@@ -629,7 +1070,6 @@ export function stepWorld(world: SimWorld, dt: number): void {
       m.dodgeCooldown = Math.max(0, m.dodgeCooldown - dt);
     }
 
-    // Check if an incoming interceptor triggers a sideways evasive jink.
     maybeTriggerEvasiveDodge(world, m);
 
     if (m.dodgeTimeLeft > 0) {
@@ -644,17 +1084,17 @@ export function stepWorld(world: SimWorld, dt: number): void {
     const reachedEnd = m.distance >= m.route.totalLength;
     const s = sampleRoute(m.route, Math.min(m.distance, m.route.totalLength));
 
-    // Smoothly bleed lateral dodge offset back to zero during final terminal dive into the city.
     const distRemaining = Math.max(0, m.route.totalLength - m.distance);
     const diveFade = Math.min(1, distRemaining / (CONFIG.missiles.diveStartDistance * 1.4));
     const actualX = s.pos.x + m.dodgeOffset.x * diveFade;
     const actualZ = s.pos.z + m.dodgeOffset.z * diveFade;
     let actualY = s.pos.y + m.dodgeOffset.y * diveFade;
 
-    // Keep evasive jinks safely clear of both terrain hillsides AND jungle tree canopies.
-    const dCityHoriz = Math.hypot(actualX - city.x, actualZ - city.z);
+    const endTargetX = m.targetPos ? m.targetPos.x : city.x;
+    const endTargetZ = m.targetPos ? m.targetPos.z : city.z;
+    const dTargetHoriz = Math.hypot(actualX - endTargetX, actualZ - endTargetZ);
     if (
-      dCityHoriz >= city.hitRadius &&
+      dTargetHoriz >= city.hitRadius &&
       actualX >= 0 &&
       actualX < world.terrain.width &&
       actualZ >= 0 &&
@@ -663,6 +1103,9 @@ export function stepWorld(world: SimWorld, dt: number): void {
       const minY = losHeightAt(world.terrain, actualX, actualZ) + 5.8;
       if (actualY < minY) actualY = minY;
     }
+
+    // Enforce hard playable airspace ceiling so threats never leave the screen.
+    if (actualY > maxAlt) actualY = maxAlt;
 
     m.pos = vec3(actualX, actualY, actualZ);
     const moveVec = subVec3(m.pos, m.prevPos);
@@ -673,29 +1116,64 @@ export function stepWorld(world: SimWorld, dt: number): void {
       m.history.shift();
     }
 
-    const dx = m.pos.x - city.x;
-    const dz = m.pos.z - city.z;
-    const dy = m.pos.y - CONFIG.missiles.targetY;
-    const hitCity =
-      reachedEnd || dx * dx + dy * dy + dz * dz <= city.hitRadius * city.hitRadius * 0.25;
-
-    if (hitCity) {
-      m.status = 'impacted';
-      m.tracked = false;
-      if (m.def.damage > 0) {
-        world.cityHits += m.def.damage;
-        pushExplosion(world, m.pos, 'city');
-      } else {
-        pushExplosion(world, m.pos, 'dud');
+    // Check impact against targeted bridge (if this missile is attacking a bridge).
+    if (m.targetBridgeId !== undefined && m.targetPos) {
+      const dBridge = distVec3(m.pos, m.targetPos);
+      if (reachedEnd || dBridge <= CONFIG.roads.bridgeHitRadius) {
+        m.status = 'impacted';
+        m.tracked = false;
+        if (m.def.damage > 0) {
+          const destroyed = destroyBridge(world, m.targetBridgeId);
+          if (!destroyed) pushExplosion(world, m.pos, 'intercept');
+          // Blast destroys any truck caught near the bridge impact.
+          for (const tr of world.trucks) {
+            if (
+              (tr.status === 'en-route' || tr.status === 'reloading' || tr.status === 'returning') &&
+              distVec3(tr.pos, m.pos) <= CONFIG.resupply.truckHitRadius * 1.6
+            ) {
+              destroyTruck(world, tr.id);
+            }
+          }
+        } else {
+          pushExplosion(world, m.pos, 'dud');
+        }
+        continue;
       }
-      continue;
+    } else {
+      // Standard city impact check.
+      const dx = m.pos.x - city.x;
+      const dz = m.pos.z - city.z;
+      const dy = m.pos.y - CONFIG.missiles.targetY;
+      const hitCity =
+        reachedEnd || dx * dx + dy * dy + dz * dz <= city.hitRadius * city.hitRadius * 0.25;
+
+      if (hitCity) {
+        m.status = 'impacted';
+        m.tracked = false;
+        if (m.def.damage > 0) {
+          world.cityHits += m.def.damage;
+          pushExplosion(world, m.pos, 'city');
+        } else {
+          pushExplosion(world, m.pos, 'dud');
+        }
+        continue;
+      }
+    }
+
+    // Also allow low-diving threats passing right through an active truck to destroy it.
+    for (const tr of world.trucks) {
+      if (tr.status !== 'en-route' && tr.status !== 'reloading' && tr.status !== 'returning') {
+        continue;
+      }
+      const res = sweptSphereHit(m.prevPos, m.pos, tr.prevPos, tr.pos, CONFIG.resupply.truckHitRadius * 0.5);
+      if (res.hit && m.def.damage > 0) {
+        destroyTruck(world, tr.id);
+      }
     }
 
     const wasTracked = m.tracked;
     const det = evaluateRadarTracking(world, m.pos);
 
-    // Sea wave clutter: low threats skimming over open ocean require sustained radar LOS
-    // to break through wave clutter (matches the amber-striped coverage zone on terrain).
     const overSeaLow =
       biomeAt(world.terrain, m.pos.x, m.pos.z) === BIOME.SEA &&
       m.pos.y < CONFIG.terrain.seaClutterMaxAlt;
@@ -709,7 +1187,6 @@ export function stepWorld(world: SimWorld, dt: number): void {
     } else if (!det.tracked) {
       m.seaClutterAccum = Math.max(0, m.seaClutterAccum - dt * 0.5);
     } else {
-      // Clear of sea clutter (above clutter ceiling or inland over beach/valley).
       m.seaClutterAccum = CONFIG.terrain.seaClutterDelaySec;
     }
 
@@ -730,10 +1207,13 @@ export function stepWorld(world: SimWorld, dt: number): void {
     }
   }
 
-  // 2. Automated engagement (when enabled).
+  // 2. Resupply trucks & launcher reloading (only recalculates routes on network changes).
+  stepResupply(world, dt);
+
+  // 3. Automated engagement (when enabled).
   runAutoFire(world, dt);
 
-  // 3. Advance interceptors with limited fuel, max turn rate, terrain avoidance & swept terrain impact.
+  // 4. Advance interceptors with limited fuel, max turn rate, airspace ceiling & terrain collision.
   const maxTrail = CONFIG.interceptors.trailPoints;
 
   for (const ic of world.interceptors) {
@@ -756,7 +1236,6 @@ export function stepWorld(world: SimWorld, dt: number): void {
         target.reportedPos,
         scaleVec3(target.dir, target.speed * ageSinceScan),
       );
-      // Short lead-intercept prediction so tight physical hit radii collide nose-to-body cleanly.
       const distNow = distVec3(ic.pos, currentEst);
       const leadT = Math.min(0.65, distNow / (ic.speed + target.speed + 1));
       ic.lastKnownPos = addVec3(currentEst, scaleVec3(target.dir, target.speed * leadT));
@@ -791,12 +1270,17 @@ export function stepWorld(world: SimWorld, dt: number): void {
     ic.dir = steerDirection(ic.dir, desiredDir, ic.def.turnRateRad * dt);
     ic.pos = addVec3(ic.pos, scaleVec3(ic.dir, ic.speed * dt));
 
+    // Enforce hard playable airspace ceiling so interceptors stay visible on screen.
+    if (ic.pos.y > maxAlt) {
+      ic.pos.y = maxAlt;
+      if (ic.dir.y > 0) ic.dir = normalizeVec3(vec3(ic.dir.x, 0, ic.dir.z));
+    }
+
     ic.history.push(cloneVec3(ic.pos));
     if (ic.history.length > maxTrail) {
       ic.history.shift();
     }
 
-    // Swept missile hit check (tight physical body radii so explosions happen on actual contact).
     let hitMissile: Missile | null = null;
     let hitPoint: Vec3 | null = null;
     for (const m of world.missiles) {
@@ -819,7 +1303,6 @@ export function stepWorld(world: SimWorld, dt: number): void {
       continue;
     }
 
-    // Swept terrain collision check (Item 7: interceptors crash into mountains instead of flying through them).
     const terrainHit = segmentHitsTerrain(world.terrain, ic.prevPos, ic.pos);
     if (terrainHit.hit) {
       ic.status = 'crashed';
@@ -838,7 +1321,7 @@ export function stepWorld(world: SimWorld, dt: number): void {
     }
   }
 
-  // 4. Check win / lose conditions.
+  // 5. Check win / lose conditions.
   if (world.cityHits >= CONFIG.city.maxHealth) {
     world.phase = 'lost';
   } else if (isWaveComplete(world)) {

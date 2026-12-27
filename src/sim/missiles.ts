@@ -21,6 +21,9 @@ export interface Missile {
   readonly def: ThreatDef;
   readonly spawnTime: number;
   readonly route: MissileRoute;
+  /** Optional bridge edge ID targeted by this missile (when bridges exist). */
+  targetBridgeId?: number;
+  targetPos?: Vec3;
   status: MissileStatus;
   distance: number;
   pos: Vec3;
@@ -200,10 +203,14 @@ export function buildRoute(
   def: ThreatDef,
   phaseOffset: number,
   terrain?: Terrain,
+  overrideTargetY?: number,
 ): MissileRoute {
   const diveDist = CONFIG.missiles.diveStartDistance;
-  const targetY = CONFIG.missiles.targetY;
-  const city = CONFIG.city;
+  const lastWp = waypoints2D[waypoints2D.length - 1];
+  const targetX = lastWp[0];
+  const targetZ = lastWp[1];
+  const targetY = overrideTargetY ?? CONFIG.missiles.targetY;
+  const maxAlt = CONFIG.airspace.maxAltitude;
 
   const samplesPerSegment = 24;
   const base2D: { x: number; z: number }[] = [];
@@ -259,18 +266,28 @@ export function buildRoute(
       Math.min(1, (1 - u) * 5);
     let y = def.baseAlt + arch + wave;
 
-    const dCity = Math.hypot(x - city.x, z - city.z);
-    if (dCity < diveDist) {
-      const k = 1 - dCity / diveDist;
+    const dTarget = Math.hypot(x - targetX, z - targetZ);
+    if (dTarget < diveDist) {
+      const k = 1 - dTarget / diveDist;
       y = y + (targetY - y) * k * k;
     }
 
     // Terrain + jungle canopy clearance so missiles skim cleanly above treetops & ridged cliffs.
-    if (terrain && dCity >= city.hitRadius && x >= 0 && x < terrain.width && z >= 0 && z < terrain.depth) {
+    if (
+      terrain &&
+      dTarget >= CONFIG.city.hitRadius &&
+      x >= 0 &&
+      x < terrain.width &&
+      z >= 0 &&
+      z < terrain.depth
+    ) {
       const topObs = maxObstacleNear(terrain, x, z);
       const minClearY = topObs + 7.5;
       if (y < minClearY) y = minClearY;
     }
+
+    // Enforce hard playable airspace ceiling so missiles never leave the screen.
+    if (y > maxAlt) y = maxAlt;
 
     points.push(vec3(x, y, z));
   }
@@ -278,14 +295,14 @@ export function buildRoute(
   for (let pass = 0; pass < 2; pass++) {
     for (let i = 1; i < points.length - 1; i++) {
       const p = points[i];
-      const dCity = Math.hypot(p.x - city.x, p.z - city.z);
-      if (dCity < city.hitRadius) continue;
+      const dTarget = Math.hypot(p.x - targetX, p.z - targetZ);
+      if (dTarget < CONFIG.city.hitRadius) continue;
       const avgY = (points[i - 1].y + p.y * 2 + points[i + 1].y) * 0.25;
       if (terrain && p.x >= 0 && p.x < terrain.width && p.z >= 0 && p.z < terrain.depth) {
         const topObs = maxObstacleNear(terrain, p.x, p.z);
-        p.y = Math.max(avgY, topObs + 7.0);
+        p.y = Math.min(maxAlt, Math.max(avgY, topObs + 7.0));
       } else {
-        p.y = avgY;
+        p.y = Math.min(maxAlt, avgY);
       }
     }
   }
@@ -334,8 +351,16 @@ export function sampleRoute(route: MissileRoute, distance: number): { pos: Vec3;
   return { pos, dir };
 }
 
-/** Create the deterministic wave of threats from catalog definitions. */
-export function createWave(terrain?: Terrain): Missile[] {
+export interface BridgeTargetSpec {
+  readonly edgeId: number;
+  readonly pos: Vec3;
+}
+
+/** Create the deterministic wave of threats from catalog definitions (optionally targeting intact bridges). */
+export function createWave(
+  terrain?: Terrain,
+  bridgeTargets: readonly BridgeTargetSpec[] = [],
+): Missile[] {
   const rand = mulberry32(CONFIG.missiles.spawnSeed);
   const count = CONFIG.missiles.count;
   const routes2D = buildWaypointsForTerrain(terrain);
@@ -354,13 +379,44 @@ export function createWave(terrain?: Terrain): Missile[] {
 
   const missiles: Missile[] = [];
   let spawnTime: number = CONFIG.missiles.firstSpawnDelay;
+  let bridgeAttackersAssigned = 0;
+  const maxBridgeAttackers = Math.min(2, bridgeTargets.length);
 
   for (let i = 0; i < count; i++) {
     const routeIndex = routeOrder[i % routeOrder.length];
     const threatId = threatOrder[i];
     const def = getThreatDef(threatId);
     const phaseOffset = rand() * Math.PI * 2;
-    const route = buildRoute(routes2D[routeIndex], def, phaseOffset, terrain);
+
+    let waypoints = routes2D[routeIndex];
+    let targetBridgeId: number | undefined;
+    let targetPos: Vec3 | undefined;
+    let overrideTargetY: number | undefined;
+
+    // Assign up to 2 non-decoy mid-wave cruise/evasive missiles to strike intact bridges when present.
+    if (
+      bridgeAttackersAssigned < maxBridgeAttackers &&
+      !def.isDecoy &&
+      (threatId === 'cruise' || threatId === 'evasive') &&
+      i >= 2
+    ) {
+      const bt = bridgeTargets[bridgeAttackersAssigned % bridgeTargets.length];
+      targetBridgeId = bt.edgeId;
+      targetPos = cloneVec3(bt.pos);
+      overrideTargetY = bt.pos.y + 1.0;
+      // Steer final leg from the northern approach smoothly onto the bridge midpoint.
+      const base = routes2D[routeIndex];
+      waypoints = [
+        base[0],
+        base[1],
+        base[2],
+        [(base[2][0] + bt.pos.x) * 0.5, Math.min(bt.pos.z - 80, (base[2][1] + bt.pos.z) * 0.5)],
+        [bt.pos.x, bt.pos.z],
+      ];
+      bridgeAttackersAssigned++;
+    }
+
+    const route = buildRoute(waypoints, def, phaseOffset, terrain, overrideTargetY);
     const start = sampleRoute(route, 0);
 
     missiles.push({
@@ -370,6 +426,8 @@ export function createWave(terrain?: Terrain): Missile[] {
       def,
       spawnTime,
       route,
+      targetBridgeId,
+      targetPos,
       status: 'pending',
       distance: 0,
       pos: cloneVec3(start.pos),

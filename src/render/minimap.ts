@@ -1,4 +1,5 @@
 import { CONFIG } from '../config';
+import { getNodeById } from '../sim/roads';
 import { BIOME, type Terrain } from '../sim/terrain';
 import type { SimWorld } from '../sim/world';
 import type { CameraRig } from './cameraRig';
@@ -155,6 +156,39 @@ export class MinimapView {
     ctx.lineWidth = 1.5;
     ctx.fillRect(cx - 4, cz - 4, 8, 8);
     ctx.strokeRect(cx - 4, cz - 4, 8, 8);
+
+    // Placed road & bridge network
+    for (const edge of world.roadGraph.edges) {
+      const na = getNodeById(world.roadGraph, edge.a);
+      const nb = getNodeById(world.roadGraph, edge.b);
+      if (!na || !nb) continue;
+      ctx.beginPath();
+      ctx.moveTo(na.x * sx, na.z * sz);
+      ctx.lineTo(nb.x * sx, nb.z * sz);
+      if (edge.isBridge) {
+        ctx.strokeStyle = edge.destroyed ? '#ef4444' : '#fbbf24';
+        ctx.lineWidth = 2.6;
+        if (edge.destroyed) ctx.setLineDash([2, 2]);
+      } else {
+        ctx.strokeStyle = '#cbd5e1';
+        ctx.lineWidth = 1.6;
+      }
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+
+    // Supply depot marker
+    const dx = CONFIG.depot.x * sx;
+    const dz = CONFIG.depot.z * sz;
+    ctx.fillStyle = '#f59e0b';
+    ctx.fillRect(dx - 2.5, dz - 2.5, 5, 5);
+
+    // Active resupply trucks
+    ctx.fillStyle = '#fde047';
+    for (const tr of world.trucks) {
+      if (tr.status !== 'en-route' && tr.status !== 'reloading' && tr.status !== 'returning') continue;
+      ctx.fillRect(tr.pos.x * sx - 2, tr.pos.z * sz - 2, 4, 4);
+    }
 
     // Placed radars & launchers
     for (const u of world.units) {

@@ -2,7 +2,7 @@ import type * as THREE from 'three';
 import type { CameraRig } from './render/cameraRig';
 import type { PerfOverlay } from './render/perfOverlay';
 import type { InterceptorVariantId, RadarVariantId } from './sim/catalog';
-import { placeUnit, type SimWorld, type UnitType } from './sim/world';
+import { placeRoadSegment, placeUnit, type SimWorld, type UnitType } from './sim/world';
 
 /** Place a unit at (x, z) or the nearest valid spot if river/canopy overlaps on a random seed. */
 function placeUnitSafe(
@@ -204,6 +204,11 @@ export class BenchmarkRunner {
     placeUnitSafe(world, 'launcher', 430, 742, 'long'); // ($220)
     placeUnitSafe(world, 'launcher', 576, 742, 'long'); // ($220)
     placeUnitSafe(world, 'launcher', 500, 714, 'high'); // ($270)
+    // Build a deterministic road & river-bridge supply spine from Depot (500, 812) to launchers & across river.
+    placeRoadSegment(world, 500, 812, 500, 714);
+    placeRoadSegment(world, 500, 714, 430, 742);
+    placeRoadSegment(world, 500, 714, 576, 742);
+    placeRoadSegment(world, 500, 714, 500, 500);
     world.autoFire = true;
     beginWave();
 

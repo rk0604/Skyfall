@@ -8,6 +8,7 @@ import { InterceptorView } from './render/interceptorView';
 import { MinimapView } from './render/minimap';
 import { MissileView } from './render/missileView';
 import { PerfOverlay } from './render/perfOverlay';
+import { RoadView } from './render/roadView';
 import { buildScene } from './render/scene';
 import { buildTerrainChunksAsync } from './render/terrainMesh';
 import { UnitIconView } from './render/unitIcons';
@@ -23,6 +24,11 @@ import {
 import { computeCoverageMask, type CoverageRadarInput } from './sim/coverage';
 import type { CoverageWorkerResponse } from './sim/coverageWorker';
 import { hasRadarDetection } from './sim/los';
+import {
+  evaluateRoadSegment,
+  snapRoadPoint,
+  type RoadEvaluation,
+} from './sim/roads';
 import { generateTerrain, pickTerrainRay } from './sim/terrain';
 import {
   ammoRemainingByVariant,
@@ -30,6 +36,8 @@ import {
   cityHealth,
   createWorld,
   fireInterceptor,
+  getLauncherTruck,
+  placeRoadSegment,
   placeUnit,
   removeUnitById,
   replaceWorldTerrain,
@@ -38,6 +46,7 @@ import {
   startWave,
   stepWorld,
   totalAmmoRemaining,
+  undoLastRoad,
   undoLastUnit,
   type PlacedUnit,
   type UnitType,
@@ -45,6 +54,7 @@ import {
 
 type SetupTool =
   | { kind: 'select' }
+  | { kind: 'road' }
   | { kind: 'radar'; variantId: RadarVariantId }
   | { kind: 'launcher'; variantId: InterceptorVariantId };
 
@@ -124,6 +134,7 @@ async function bootstrap(): Promise<void> {
   const unitView = new UnitView();
   const unitIconView = new UnitIconView();
   const interceptorView = new InterceptorView();
+  const roadView = new RoadView(terrain);
   const cityEffects = new CityEffectsView();
   const blobShadows = new BlobShadowView();
   scene.add(
@@ -131,11 +142,15 @@ async function bootstrap(): Promise<void> {
     unitView.group,
     unitIconView.mesh,
     interceptorView.group,
+    roadView.group,
     cityEffects.group,
     blobShadows.mesh,
   );
 
   let setupTool: SetupTool = { kind: 'radar', variantId: 'search' };
+  let waveRoadMode = false;
+  let roadAnchor: { x: number; y: number; z: number } | null = null;
+  let roadEval: RoadEvaluation | null = null;
   let hoveredPopup: PopupTarget = null;
   let radarFacingRad = 0; // 0 = North (-Z), rotated in 45° steps with X key
   let selectedUnitId: number | null = null;
@@ -144,6 +159,10 @@ async function bootstrap(): Promise<void> {
   let lastAlpha = 1;
   let seenExplosionId = 0;
   let isRebuildingMap = false;
+
+  const isRoadModeActive = (): boolean =>
+    (world.phase === 'setup' && setupTool.kind === 'road') ||
+    (world.phase === 'wave' && waveRoadMode);
 
   // Interactive minimap with click-to-jump (uses the baked terrain color/AO bytes)
   const colorRgba = builtScene.terrainChunks.colorTexture.image.data as Uint8Array;
@@ -243,6 +262,14 @@ async function bootstrap(): Promise<void> {
   const rig = new CameraRig(renderer.domElement, {
     bounds: { width: terrain.width, depth: terrain.depth },
     onHover: (clientX, clientY) => {
+      if (isRoadModeActive()) {
+        hoveredMissileId = null;
+        const raw = pickTerrain(clientX, clientY);
+        hoverPoint = raw ? snapRoadPoint(world.roadGraph, terrain, raw.x, raw.z) : null;
+        renderer.domElement.style.cursor = 'crosshair';
+        return;
+      }
+
       if (world.phase === 'setup') {
         hoveredMissileId = null;
         hoverPoint = setupTool.kind === 'select' ? null : pickTerrain(clientX, clientY);
@@ -273,6 +300,29 @@ async function bootstrap(): Promise<void> {
       }
     },
     onClick: (clientX, clientY) => {
+      // Road & bridge click-to-place works in BOTH setup and mid-wave!
+      if (isRoadModeActive()) {
+        const raw = pickTerrain(clientX, clientY);
+        if (!raw) return;
+        const snapped = snapRoadPoint(world.roadGraph, terrain, raw.x, raw.z);
+        if (!roadAnchor) {
+          roadAnchor = snapped;
+          updateUI();
+          return;
+        }
+        const res = placeRoadSegment(world, roadAnchor.x, roadAnchor.z, snapped.x, snapped.z);
+        if (res.ok) {
+          roadAnchor = snapped;
+          if (res.bridgeCount > 0) {
+            showToast(`Built road + bridge ($${res.cost})`, true);
+          }
+        } else if (res.reason) {
+          showToast(res.reason);
+        }
+        updateUI();
+        return;
+      }
+
       if (world.phase === 'setup') {
         if (setupTool.kind === 'select') {
           const u = pickUnit(clientX, clientY);
@@ -280,6 +330,7 @@ async function bootstrap(): Promise<void> {
           updateUI();
           return;
         }
+        if (setupTool.kind === 'road') return;
         const pt = pickTerrain(clientX, clientY);
         if (!pt) return;
         const type: UnitType = setupTool.kind;
@@ -400,6 +451,7 @@ async function bootstrap(): Promise<void> {
       </div>
       <div class="biome-legend">1000×1000 m · 2 m blocks · 64 LOD chunks</div>
       <button class="side-tool-btn" id="btn-select" type="button"><span>[0] Select / Inspect</span></button>
+      <button class="side-tool-btn road-tool-btn" id="btn-road-setup" type="button"><span>[C] Road / Bridge</span><span class="price-tag">$0.25/m</span></button>
 
       <div class="group-heading">
         <span>Radars</span>
@@ -417,8 +469,18 @@ async function bootstrap(): Promise<void> {
     </div>
 
     <div class="side-section" id="wave-panel" style="display:none">
+      <div class="budget-row">
+        <span class="hud-label">Budget</span>
+        <strong class="budget-val" id="wave-budget-pill">$${CONFIG.economy.startingBudget}</strong>
+      </div>
+      <button class="side-tool-btn road-tool-btn" id="btn-road-wave" type="button"><span>[C] Build Road / Bridge</span><span class="price-tag" id="wave-road-tag">OFF</span></button>
+
       <div class="group-heading"><span>Fire Interceptor (1–3)</span></div>
       <div class="btn-stack">${waveIcBtnsHtml}</div>
+
+      <div class="group-heading"><span>Launchers &amp; Resupply</span></div>
+      <div class="launcher-status-list" id="launcher-status-list"></div>
+
       <div class="group-heading"><span>Wave Actions</span></div>
       <div class="btn-stack">
         <button class="side-tool-btn action-accent" id="btn-redo-wave" type="button"><span>Redo Wave (Same Setup)</span></button>
@@ -451,7 +513,12 @@ async function bootstrap(): Promise<void> {
   const setupPanel = sidebarEl.querySelector<HTMLDivElement>('#setup-panel')!;
   const wavePanel = sidebarEl.querySelector<HTMLDivElement>('#wave-panel')!;
   const budgetPill = sidebarEl.querySelector<HTMLElement>('#budget-pill')!;
+  const waveBudgetPill = sidebarEl.querySelector<HTMLElement>('#wave-budget-pill')!;
   const btnSelect = sidebarEl.querySelector<HTMLButtonElement>('#btn-select')!;
+  const btnRoadSetup = sidebarEl.querySelector<HTMLButtonElement>('#btn-road-setup')!;
+  const btnRoadWave = sidebarEl.querySelector<HTMLButtonElement>('#btn-road-wave')!;
+  const waveRoadTag = sidebarEl.querySelector<HTMLSpanElement>('#wave-road-tag')!;
+  const launcherStatusList = sidebarEl.querySelector<HTMLDivElement>('#launcher-status-list')!;
   const btnRotateRadar = sidebarEl.querySelector<HTMLButtonElement>('#btn-rotate-radar')!;
   const btnUndo = sidebarEl.querySelector<HTMLButtonElement>('#btn-undo')!;
   const btnStart = sidebarEl.querySelector<HTMLButtonElement>('#btn-start')!;
@@ -487,11 +554,12 @@ async function bootstrap(): Promise<void> {
   toastEl.className = 'toast';
   document.body.appendChild(toastEl);
   let toastTimer = 0;
-  function showToast(msg: string): void {
+  function showToast(msg: string, positive = false): void {
     toastEl.textContent = msg;
+    toastEl.classList.toggle('positive', positive);
     toastEl.classList.add('visible');
     window.clearTimeout(toastTimer);
-    toastTimer = window.setTimeout(() => toastEl.classList.remove('visible'), 1800);
+    toastTimer = window.setTimeout(() => toastEl.classList.remove('visible'), 2000);
   }
 
   const inspectorEl = document.createElement('div');
@@ -530,6 +598,9 @@ async function bootstrap(): Promise<void> {
 
   function beginWave(): void {
     if (startWave(world)) {
+      waveRoadMode = false;
+      roadAnchor = null;
+      roadEval = null;
       hoverPoint = null;
       hoveredMissileId = null;
       hoveredPopup = null;
@@ -542,6 +613,9 @@ async function bootstrap(): Promise<void> {
 
   function editCurrentSetup(): void {
     returnToSetupKeepLayout(world);
+    waveRoadMode = false;
+    roadAnchor = null;
+    roadEval = null;
     hoveredMissileId = null;
     seenExplosionId = 0;
     accumulator = 0;
@@ -551,6 +625,9 @@ async function bootstrap(): Promise<void> {
 
   function fullRestart(): void {
     resetToSetup(world);
+    waveRoadMode = false;
+    roadAnchor = null;
+    roadEval = null;
     selectedUnitId = null;
     hoveredMissileId = null;
     seenExplosionId = 0;
@@ -579,10 +656,14 @@ async function bootstrap(): Promise<void> {
       terrain = newTerrain;
       builtScene.replaceTerrain(newTerrain, newChunks);
       replaceWorldTerrain(world, newTerrain);
+      roadView.positionDepot(newTerrain);
 
       const newColorRgba = builtScene.terrainChunks.colorTexture.image.data as Uint8Array;
       minimap?.setTerrain(newTerrain, newColorRgba);
 
+      waveRoadMode = false;
+      roadAnchor = null;
+      roadEval = null;
       selectedUnitId = null;
       hoveredMissileId = null;
       hoverPoint = null;
@@ -600,12 +681,17 @@ async function bootstrap(): Promise<void> {
 
   function setSetupTool(tool: SetupTool): void {
     setupTool = tool;
+    if (tool.kind !== 'road') {
+      roadAnchor = null;
+      roadEval = null;
+    }
     if (tool.kind !== 'select') {
       selectedUnitId = null;
     } else {
       hoverPoint = null;
     }
     btnSelect.classList.toggle('active', tool.kind === 'select');
+    btnRoadSetup.classList.toggle('active', tool.kind === 'road');
     for (const b of radarBtns) {
       b.classList.toggle('active', tool.kind === 'radar' && b.dataset.variant === tool.variantId);
     }
@@ -617,12 +703,35 @@ async function bootstrap(): Promise<void> {
     updateUI();
   }
 
+  function toggleRoadMode(): void {
+    if (world.phase === 'setup') {
+      if (setupTool.kind === 'road') {
+        setSetupTool({ kind: 'select' });
+      } else {
+        setSetupTool({ kind: 'road' });
+      }
+    } else if (world.phase === 'wave') {
+      waveRoadMode = !waveRoadMode;
+      if (!waveRoadMode) {
+        roadAnchor = null;
+        roadEval = null;
+        hoverPoint = null;
+      }
+      updateUI();
+    }
+  }
+
   function selectWaveInterceptor(variantId: InterceptorVariantId): void {
     world.selectedInterceptor = variantId;
+    waveRoadMode = false;
+    roadAnchor = null;
+    roadEval = null;
     updateUI();
   }
 
   btnSelect.addEventListener('click', () => setSetupTool({ kind: 'select' }));
+  btnRoadSetup.addEventListener('click', toggleRoadMode);
+  btnRoadWave.addEventListener('click', toggleRoadMode);
   for (const b of radarBtns) {
     const vid = b.dataset.variant as RadarVariantId;
     b.addEventListener('click', () => setSetupTool({ kind: 'radar', variantId: vid }));
@@ -663,12 +772,29 @@ async function bootstrap(): Promise<void> {
   btnRotateRadar.addEventListener('click', () => {
     radarFacingRad = (radarFacingRad + Math.PI / 4) % (Math.PI * 2);
   });
-  btnUndo.addEventListener('click', () => {
+  function handleSetupUndo(): void {
+    if (setupTool.kind === 'road' && world.roadUndoStack.length > 0) {
+      undoLastRoad(world);
+      roadAnchor = null;
+      roadEval = null;
+      updateUI();
+      return;
+    }
     const removed = undoLastUnit(world);
-    if (removed && removed.id === selectedUnitId) selectedUnitId = null;
-    if (removed && removed.type === 'radar') rebakeRadarCoverage();
-    updateUI();
-  });
+    if (removed) {
+      if (removed.id === selectedUnitId) selectedUnitId = null;
+      if (removed.type === 'radar') rebakeRadarCoverage();
+      updateUI();
+      return;
+    }
+    if (undoLastRoad(world)) {
+      roadAnchor = null;
+      roadEval = null;
+      updateUI();
+    }
+  }
+
+  btnUndo.addEventListener('click', handleSetupUndo);
   btnNewMap.addEventListener('click', () => void regenerateMap());
   btnStart.addEventListener('click', beginWave);
   btnRedoWave.addEventListener('click', beginWave);
@@ -689,7 +815,7 @@ async function bootstrap(): Promise<void> {
   const hint = document.createElement('div');
   hint.className = 'hint';
   hint.textContent =
-    'Drag: pan · Scroll/pinch: zoom · Sideways/Q E: rotate · Minimap: click to jump · 1-3: interceptor · X: aim radar · T: auto-fire · Space: pause · Shift: slow-mo';
+    'Drag: pan · Scroll/pinch: zoom · Q/E: rotate · C: road/bridge · 1-3: interceptor · X: aim radar · T: auto-fire · Space: pause · Shift: slow-mo';
   document.body.appendChild(hint);
 
   const benchRunner = new BenchmarkRunner({
@@ -705,6 +831,7 @@ async function bootstrap(): Promise<void> {
       builtScene.envProps.updateLod(camDist);
       unitView.sync(world, 0, camDist);
       unitIconView.sync(world, rig.camera, camDist, selectedUnitId);
+      roadView.sync(world, 1);
       missileView.sync(world, 1, rig.camera, camDist, hoveredMissileId);
       interceptorView.sync(world, 1);
       blobShadows.sync(world, 1, camDist);
@@ -723,6 +850,8 @@ async function bootstrap(): Promise<void> {
       benchRunner.start('manual');
     } else if (e.code === 'KeyT' && !e.repeat) {
       toggleAutoFire();
+    } else if (e.code === 'KeyC' && !e.repeat && (world.phase === 'setup' || world.phase === 'wave')) {
+      toggleRoadMode();
     } else if (e.code === 'KeyX' && !e.repeat && world.phase === 'setup') {
       radarFacingRad = (radarFacingRad + Math.PI / 4) % (Math.PI * 2);
     } else if (
@@ -737,9 +866,14 @@ async function bootstrap(): Promise<void> {
         updateUI();
       }
     } else if (e.code === 'Digit0' || e.code === 'Escape') {
-      if (world.phase === 'setup') {
+      if (isRoadModeActive() && roadAnchor) {
+        roadAnchor = null;
+        roadEval = null;
+        updateUI();
+      } else if (world.phase === 'setup') {
         setSetupTool({ kind: 'select' });
       } else {
+        waveRoadMode = false;
         selectedUnitId = null;
         updateUI();
       }
@@ -754,10 +888,7 @@ async function bootstrap(): Promise<void> {
         }
       }
     } else if (e.code === 'KeyZ' && !e.repeat && world.phase === 'setup') {
-      const removed = undoLastUnit(world);
-      if (removed && removed.id === selectedUnitId) selectedUnitId = null;
-      if (removed && removed.type === 'radar') rebakeRadarCoverage();
-      updateUI();
+      handleSetupUndo();
     } else if (e.code === 'Space' && !e.repeat && world.phase === 'wave') {
       e.preventDefault();
       world.paused = !world.paused;
@@ -798,9 +929,48 @@ async function bootstrap(): Promise<void> {
   let prevInspectorKey = '';
 
   function updateUnitPopup(): void {
+    // Live road/bridge builder readout when road tool is active (setup OR mid-wave).
+    if (isRoadModeActive() && !hoveredPopup) {
+      const hasAnchor = roadAnchor !== null;
+      const ev = roadEval;
+      const key = `road:${hasAnchor}:${ev ? `${ev.ok}:${ev.totalCost}:${ev.bridgeCount}:${ev.reason ?? ''}:${Math.round(ev.maxSlope * 100)}` : 'none'}:${world.budget}`;
+      if (key === prevPopupKey) return;
+      prevPopupKey = key;
+
+      if (!hasAnchor) {
+        unitPopupEl.innerHTML = `
+          <div class="inspector-title road-title">Road &amp; Bridge Builder</div>
+          <div class="popup-desc">Click near the amber Supply Depot (north of the city) or any road node to start. Click points to lay roads; crossing the river builds a bridge.</div>
+          <div class="inspector-row"><span>Road Cost</span><span>$${CONFIG.roads.roadCostPerMeter}/m</span></div>
+          <div class="inspector-row"><span>Bridge Cost</span><span>$${CONFIG.roads.bridgeBaseCost} + $${CONFIG.roads.bridgeCostPerMeter}/m</span></div>
+          <div class="inspector-row"><span>Max Slope</span><span>${Math.round(CONFIG.roads.maxSlope * 100)}% grade</span></div>
+          <div class="inspector-row"><span>Truck Speed</span><span>${CONFIG.resupply.truckSpeed} m/s (20–40s trips)</span></div>
+        `;
+      } else if (ev && ev.ok) {
+        const canAfford = ev.totalCost <= world.budget;
+        unitPopupEl.innerHTML = `
+          <div class="inspector-title road-title">${ev.bridgeCount > 0 ? 'Road + River Bridge' : 'Road Segment'}</div>
+          <div class="inspector-row"><span>Road Length</span><span>${Math.round(ev.roadLength)} m</span></div>
+          ${ev.bridgeCount > 0 ? `<div class="inspector-row"><span>Bridge Span</span><span>${Math.round(ev.bridgeLength)} m (${ev.bridgeCount})</span></div>` : ''}
+          <div class="inspector-row"><span>Peak Slope</span><span>${Math.round(ev.maxSlope * 100)}% / ${Math.round(CONFIG.roads.maxSlope * 100)}%</span></div>
+          <div class="inspector-row"><span>Segment Cost</span><span style="color:${canAfford ? '#4ade80' : '#f87171'}">$${ev.totalCost}</span></div>
+          <div class="inspector-foot">${canAfford ? 'Click to place · Esc to end chain' : 'Insufficient budget'}</div>
+        `;
+      } else {
+        unitPopupEl.innerHTML = `
+          <div class="inspector-title missile-title">Invalid Road Segment</div>
+          <div class="popup-desc">${ev?.reason ?? 'Move cursor to choose endpoint (Esc to cancel anchor).'}</div>
+        `;
+      }
+      unitPopupEl.classList.add('visible');
+      return;
+    }
+
     const target: PopupTarget =
       hoveredPopup ??
-      (world.phase === 'setup' && setupTool.kind !== 'select' ? setupTool : null);
+      (world.phase === 'setup' && setupTool.kind !== 'select' && setupTool.kind !== 'road'
+        ? setupTool
+        : null);
 
     if (!target) {
       if (prevPopupKey !== '') {
@@ -932,13 +1102,30 @@ async function bootstrap(): Promise<void> {
       `;
     } else if (unit.interceptorDef) {
       const def = unit.interceptorDef;
-      const key = `l:${unit.id}:${unit.ammo}:${world.phase}`;
+      const truck = getLauncherTruck(world, unit);
+      let resupplyText = unit.hasRoadRoute
+        ? `Road linked (~${Math.round(unit.estimatedTripSec)}s)`
+        : 'No road from depot';
+      if (world.phase === 'wave') {
+        if (unit.resupplyState === 'reloading') {
+          resupplyText = `Reloading (${unit.reloadTimer.toFixed(1)}s)`;
+        } else if (unit.resupplyState === 'en-route' && truck) {
+          const eta = Math.max(1, Math.ceil(truck.remainingDist / CONFIG.resupply.truckSpeed));
+          resupplyText = `Truck en route (ETA ${eta}s)`;
+        } else if (unit.resupplyState === 'no-route') {
+          resupplyText = 'NO ROUTE — build road!';
+        } else if (unit.ammo > 0) {
+          resupplyText = unit.hasRoadRoute ? 'Ready (road linked)' : 'Ready (no road)';
+        }
+      }
+      const key = `l:${unit.id}:${unit.ammo}:${world.phase}:${resupplyText}`;
       if (key === prevInspectorKey) return;
       prevInspectorKey = key;
       inspectorEl.classList.toggle('interactive', canRemove);
       inspectorEl.innerHTML = `
         <div class="inspector-title launcher-title">${def.name} #${unit.id}</div>
         <div class="inspector-row"><span>Interceptors</span><span>${unit.ammo} / ${unit.maxAmmo}</span></div>
+        <div class="inspector-row"><span>Resupply</span><span>${resupplyText}</span></div>
         <div class="inspector-row"><span>Range</span><span>${unit.range} m</span></div>
         <div class="inspector-row"><span>Max Altitude</span><span>${def.maxAltitude} m</span></div>
         <div class="inspector-row"><span>Speed / Fuel</span><span>${def.speed} m/s · ${def.fuelSec}s</span></div>
@@ -980,6 +1167,7 @@ async function bootstrap(): Promise<void> {
     autoFire: '',
     budgetKey: '',
     waveBarKey: '',
+    launcherListKey: '',
     outcomeVisible: false,
     lastOutcomePhase: 'setup',
   };
@@ -1065,7 +1253,8 @@ async function bootstrap(): Promise<void> {
 
     if (isSetup) {
       const radarCount = world.units.filter((u) => u.type === 'radar').length;
-      const budgetKey = `${world.budget}:${world.units.length}:${radarCount}`;
+      const roadCount = world.roadUndoStack.length;
+      const budgetKey = `${world.budget}:${world.units.length}:${radarCount}:${roadCount}`;
       if (hudCache.budgetKey !== budgetKey) {
         hudCache.budgetKey = budgetKey;
         budgetPill.textContent = `$${world.budget}`;
@@ -1077,7 +1266,7 @@ async function bootstrap(): Promise<void> {
           const def = getInterceptorDef(b.dataset.variant as InterceptorVariantId);
           b.disabled = world.budget < def.cost;
         }
-        btnUndo.disabled = world.units.length === 0;
+        btnUndo.disabled = world.units.length === 0 && roadCount === 0;
         btnStart.disabled = radarCount === 0;
         btnStart.title = radarCount === 0 ? 'Place at least one radar to detect incoming threats' : '';
       }
@@ -1085,16 +1274,67 @@ async function bootstrap(): Promise<void> {
 
     if (isWave) {
       const counts = INTERCEPTOR_CATALOG.map((ic) => ammoRemainingByVariant(world, ic.id));
-      const waveBarKey = `${world.selectedInterceptor}:${counts.join(',')}`;
+      const waveBarKey = `${world.selectedInterceptor}:${counts.join(',')}:${world.budget}:${waveRoadMode}`;
       if (hudCache.waveBarKey !== waveBarKey) {
         hudCache.waveBarKey = waveBarKey;
+        waveBudgetPill.textContent = `$${world.budget}`;
+        btnRoadWave.classList.toggle('active', waveRoadMode);
+        waveRoadTag.textContent = waveRoadMode ? 'ON' : 'OFF';
         waveIcBtns.forEach((b, idx) => {
           const ic = INTERCEPTOR_CATALOG[idx];
           const count = counts[idx];
-          b.classList.toggle('active', world.selectedInterceptor === ic.id);
+          b.classList.toggle('active', !waveRoadMode && world.selectedInterceptor === ic.id);
           b.disabled = count === 0;
           const span = b.querySelector('.ic-ammo');
           if (span) span.textContent = `${count}`;
+        });
+      }
+
+      // Live launcher ammo & resupply truck status list (updates only when status text changes).
+      const launchers = world.units.filter((u) => u.type === 'launcher');
+      const rows = launchers.map((u) => {
+        const truck = getLauncherTruck(world, u);
+        let badge = u.hasRoadRoute ? 'RDY' : 'NO RD';
+        let cls = u.hasRoadRoute ? 'good' : 'muted';
+        if (u.resupplyState === 'reloading') {
+          const pct = Math.round(
+            (1 - u.reloadTimer / Math.max(0.1, CONFIG.resupply.reloadTimeSec)) * 100,
+          );
+          badge = `RLD ${pct}%`;
+          cls = 'reload';
+        } else if (u.resupplyState === 'en-route' && truck) {
+          const eta = Math.max(1, Math.ceil(truck.remainingDist / CONFIG.resupply.truckSpeed));
+          badge = `TRK ${eta}s`;
+          cls = 'truck';
+        } else if (u.ammo === 0 && u.resupplyState === 'no-route') {
+          badge = 'NO RTE';
+          cls = 'crit';
+        }
+        const shortName = u.interceptorDef?.shortName ?? 'SAM';
+        return { id: u.id, label: `#${u.id} ${shortName}`, ammo: `${u.ammo}/${u.maxAmmo}`, badge, cls };
+      });
+      const listKey = rows.map((r) => `${r.id}:${r.ammo}:${r.badge}`).join('|');
+      if (hudCache.launcherListKey !== listKey) {
+        hudCache.launcherListKey = listKey;
+        launcherStatusList.innerHTML =
+          rows.length === 0
+            ? '<div class="launcher-row-empty">No launchers placed</div>'
+            : rows
+                .map(
+                  (r) =>
+                    `<button class="launcher-status-row" data-uid="${r.id}" type="button"><span>${r.label}</span><span class="l-ammo">${r.ammo}</span><span class="l-badge ${r.cls}">${r.badge}</span></button>`,
+                )
+                .join('');
+        launcherStatusList.querySelectorAll<HTMLButtonElement>('[data-uid]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            const uid = Number(btn.dataset.uid);
+            const target = world.units.find((u) => u.id === uid);
+            if (target) {
+              selectedUnitId = target.id;
+              rig.jumpTo(target.pos.x, target.pos.z, false);
+              updateUI();
+            }
+          });
         });
       }
     }
@@ -1181,20 +1421,45 @@ async function bootstrap(): Promise<void> {
     builtScene.envProps.updateLod(camDist);
     builtScene.riverWater.update(dtReal, world.paused, world.slowMo);
 
-    if (world.phase === 'setup' && setupTool.kind !== 'select' && hoverPoint) {
-      const type: UnitType = setupTool.kind;
-      const variantId = setupTool.variantId;
-      const check = canPlaceUnit(world, type, hoverPoint.x, hoverPoint.z, variantId);
-      unitView.setPreview(
+    if (isRoadModeActive()) {
+      unitView.setPreview(false, 'radar', 'search');
+      if (roadAnchor && hoverPoint) {
+        roadEval = evaluateRoadSegment(
+          terrain,
+          roadAnchor.x,
+          roadAnchor.z,
+          hoverPoint.x,
+          hoverPoint.z,
+        );
+      } else {
+        roadEval = null;
+      }
+      roadView.setPreview(
         true,
-        type,
-        variantId,
+        terrain,
+        roadAnchor,
         hoverPoint,
-        type === 'radar' ? radarFacingRad : 0,
-        check.ok,
+        roadEval,
+        roadEval ? roadEval.totalCost <= world.budget : true,
       );
     } else {
-      unitView.setPreview(false, 'radar', 'search');
+      roadEval = null;
+      roadView.setPreview(false, terrain);
+      if (world.phase === 'setup' && setupTool.kind !== 'select' && setupTool.kind !== 'road' && hoverPoint) {
+        const type: UnitType = setupTool.kind;
+        const variantId = setupTool.variantId;
+        const check = canPlaceUnit(world, type, hoverPoint.x, hoverPoint.z, variantId);
+        unitView.setPreview(
+          true,
+          type,
+          variantId,
+          hoverPoint,
+          type === 'radar' ? radarFacingRad : 0,
+          check.ok,
+        );
+      } else {
+        unitView.setPreview(false, 'radar', 'search');
+      }
     }
 
     const selectedUnit =
@@ -1206,6 +1471,7 @@ async function bootstrap(): Promise<void> {
     lastAlpha = world.paused || world.phase !== 'wave' ? 1 : accumulator / fixedDt;
     unitView.sync(world, dtReal, camDist);
     unitIconView.sync(world, rig.camera, camDist, selectedUnitId);
+    roadView.sync(world, lastAlpha);
     missileView.sync(world, lastAlpha, rig.camera, camDist, hoveredMissileId);
     interceptorView.sync(world, lastAlpha);
     blobShadows.sync(world, lastAlpha, camDist);

@@ -281,14 +281,24 @@ export class UnitIconView {
     for (const u of world.units) {
       if (idx >= MAX_ICONS) break;
       const isSelected = u.id === selectedUnitId;
-      const isEmptyLauncher = u.type === 'launcher' && u.ammo === 0;
+      const isEmptyNoRoute = u.type === 'launcher' && u.ammo === 0 && u.resupplyState === 'no-route';
+      const isResupplying =
+        u.type === 'launcher' && (u.resupplyState === 'en-route' || u.resupplyState === 'reloading');
       this.dummy.position.set(u.pos.x, u.pos.y + 18, u.pos.z);
       this.dummy.quaternion.copy(camera.quaternion);
       this.dummy.scale.setScalar(isSelected ? baseScale * 1.25 : baseScale);
       this.dummy.updateMatrix();
       this.mesh.setMatrixAt(idx, this.dummy.matrix);
       this.setTile(idx, tileForUnit(u));
-      this.tmpCol.setHex(isSelected ? 0xfef08a : isEmptyLauncher ? 0x94a3b8 : 0xffffff);
+      this.tmpCol.setHex(
+        isSelected
+          ? 0xfef08a
+          : isEmptyNoRoute
+            ? 0xf87171
+            : isResupplying
+              ? 0xfbbf24
+              : 0xffffff,
+      );
       this.mesh.setColorAt(idx, this.tmpCol);
       idx++;
     }

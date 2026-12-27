@@ -123,19 +123,66 @@ export const CONFIG = {
     maxHealth: 4,
   },
 
+  /** Hard playable airspace envelope so missiles & interceptors never fly off-screen. */
+  airspace: {
+    /** Hard maximum altitude (meters) enforced on all missiles and interceptors. */
+    maxAltitude: 155,
+  },
+
+  /** Logistics depot near the city where resupply trucks spawn. */
+  depot: {
+    x: 500,
+    z: 812,
+    snapRadius: 44,
+    modelScale: 3.4,
+  },
+
+  /** Road & bridge network rules, costs, and resupply truck tuning (20-40 s typical trips). */
+  roads: {
+    /** Maximum allowed terrain slope (rise / run, ~23 deg) for ground roads. */
+    maxSlope: 0.42,
+    /** Road cost in dollars per meter of ground road. */
+    roadCostPerMeter: 0.25,
+    /** Bridge cost in dollars per meter over river + flat bridge engineering surcharge. */
+    bridgeCostPerMeter: 1.5,
+    bridgeBaseCost: 90,
+    /** Minimum segment length when clicking points (meters). */
+    minSegmentLength: 14,
+    /** Snap radius to existing road nodes or depot (meters). */
+    nodeSnapRadius: 28,
+    /** Distance within which a road node services a launcher (meters). */
+    launcherConnectRadius: 46,
+    /** Hit radius for enemy missiles targeting intact bridges (meters). */
+    bridgeHitRadius: 20,
+    /** Width of rendered road & bridge decks (meters). */
+    roadWidth: 8,
+    bridgeWidth: 10,
+  },
+
+  resupply: {
+    /** Truck driving speed (m/s): 320-640 m road trips take 20-40 seconds. */
+    truckSpeed: 16,
+    /** Time spent reloading a launcher once the truck arrives (seconds). */
+    reloadTimeSec: 6.0,
+    /** Delay before dispatching a replacement truck if one is destroyed (seconds). */
+    truckRespawnDelaySec: 4.0,
+    /** Radius within which explosions/impacts destroy a resupply truck (meters). */
+    truckHitRadius: 16,
+  },
+
   camera: {
     fovDeg: 50,
-    /** Initial point the camera orbits around (can be panned). */
-    target: { x: 500, y: 16, z: 540 },
+    /** Initial point the camera orbits around (raised y for fuller vertical airspace framing). */
+    target: { x: 500, y: 26, z: 540 },
     initialYawDeg: 0,
-    initialPitchDeg: 54,
+    initialPitchDeg: 52,
     minPitchDeg: 22,
     maxPitchDeg: 85,
-    initialDistance: 740,
+    initialDistance: 780,
     minDistance: 70,
-    maxDistance: 1360,
+    maxDistance: 1480,
     near: 1.5,
-    far: 4200,
+    far: 4500,
     dragRotateSpeed: 0.006,
     clickDragThreshold: 3,
     wheelZoomSpeed: 0.0015,
@@ -271,8 +318,8 @@ export const CONFIG = {
       name: 'Ballistic',
       modelId: 'threat-ballistic',
       speed: 84,
-      baseAlt: 44,
-      arcPeak: 96,
+      baseAlt: 42,
+      arcPeak: 78,
       verticalAmp: 1.6,
       verticalCycles: 1.0,
       lateralAmp: 3.5,
@@ -415,14 +462,14 @@ export const CONFIG = {
     long: {
       name: 'Long-Range (S-400 / Patriot)',
       shortName: 'Long',
-      description: 'Regional S-400/Patriot battery with 285 m reach and 130 m mid-altitude ceiling.',
+      description: 'Regional S-400/Patriot battery with 285 m reach and 112 m mid-altitude ceiling.',
       hotkey: '2',
       modelId: 'ic-long',
       launcherModelId: 'launcher-long',
       cost: 220,
       ammoPerLauncher: 4,
       range: 285,
-      maxAltitude: 130,
+      maxAltitude: 112,
       speed: 158,
       turnRateRad: 5.0,
       fuelSec: 8.2,
@@ -436,14 +483,14 @@ export const CONFIG = {
     high: {
       name: 'High-Altitude (THAAD)',
       shortName: 'High-Alt',
-      description: 'High-speed, 280 m ceiling battery built to intercept high ballistic arcs.',
+      description: 'High-speed, 160 m ceiling battery built to intercept high ballistic arcs.',
       hotkey: '3',
       modelId: 'ic-high',
       launcherModelId: 'launcher-high',
       cost: 270,
       ammoPerLauncher: 3,
       range: 360,
-      maxAltitude: 280,
+      maxAltitude: 160,
       speed: 198,
       turnRateRad: 4.2,
       fuelSec: 9.8,
