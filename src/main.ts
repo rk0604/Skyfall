@@ -58,6 +58,7 @@ import {
   createWorld,
   estimateHitChanceForMissile,
   fireInterceptor,
+  fireInterceptorAtCarrierAir,
   getLauncherTruck,
   getReactionProgress,
   placeRoadSegment,
@@ -575,6 +576,29 @@ async function bootstrap(): Promise<void> {
           if (fallback.ok) res = fallback;
         }
         if (!res.ok && res.reason) {
+          showToast(res.reason);
+        }
+        updateUI();
+        return;
+      }
+
+      const pickedEnemyJet = navalView.pickEnemyCarrierAir(
+        clientX,
+        clientY,
+        rig.camera,
+        renderer.domElement,
+        world,
+        lastAlpha,
+      );
+      if (pickedEnemyJet) {
+        let res = fireInterceptorAtCarrierAir(world, pickedEnemyJet.id, world.selectedInterceptor);
+        if (!res.ok && ammoRemainingByVariant(world, world.selectedInterceptor) === 0) {
+          const fallback = fireInterceptorAtCarrierAir(world, pickedEnemyJet.id);
+          if (fallback.ok) res = fallback;
+        }
+        if (res.ok) {
+          showToast(`SAM launched at ${pickedEnemyJet.callsign}!`, true);
+        } else if (res.reason) {
           showToast(res.reason);
         }
         updateUI();

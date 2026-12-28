@@ -153,6 +153,8 @@ export interface Interceptor {
   readonly launcherId: number;
   readonly launchPos: Vec3;
   readonly targetMissileId: number;
+  /** Optional target ID when intercepting a tracked enemy carrier aircraft (Su-57). */
+  readonly targetCarrierAirId?: number;
   status: InterceptorStatus;
   pos: Vec3;
   prevPos: Vec3;
@@ -1326,8 +1328,25 @@ function stepCarrierAirWings(world: SimWorld, dt: number): void {
       continue;
     }
 
-    // Airborne fuel consumption
+    // Airborne fuel consumption & radar/AWACS/ship tracking (for SAM & Rafale interception)
     ac.fuelSec = Math.max(0, ac.fuelSec - dt);
+    if (ac.side === 'enemy') {
+      let spotted = evaluateRadarTracking(world, ac.pos).tracked;
+      if (!spotted) {
+        for (let s = 0; s < world.navalShips.length; s++) {
+          const fs = world.navalShips[s];
+          if (fs.status === 'active' && fs.side === 'friendly' && canShipDetectTarget(world.terrain, fs, ac.pos)) {
+            spotted = true;
+            break;
+          }
+        }
+      }
+      ac.tracked = spotted;
+      if (spotted) ac.continuousTrackSec += dt;
+      else ac.continuousTrackSec = 0;
+    } else {
+      ac.tracked = true;
+    }
 
     // Helper for smooth 3D steering toward a goal point
     const steerTo = (gx: number, gy: number, gz: number, spd: number): number => {
@@ -2314,6 +2333,117 @@ export function fireInterceptor(
   return { ok: true, interceptor };
 }
 
+/**
+ * Fire a land-based SAM interceptor at a tracked airborne enemy Carrier Su-57.
+ * Strictly blocks friendly-fire targeting of friendly Rafales / AWACS / civilian aircraft.
+ */
+export function fireInterceptorAtCarrierAir(
+  world: SimWorld,
+  carrierAirId: number,
+  preferredVariant?: InterceptorVariantId,
+): { ok: boolean; interceptor?: Interceptor; reason?: string } {
+  if (world.phase !== 'wave') return { ok: false, reason: 'Wave not active' };
+
+  const target = world.carrierAircraft.find((a) => a.id === carrierAirId);
+  if (!target) return { ok: false, reason: 'Aircraft not found' };
+  if (target.side !== 'enemy') {
+    return { ok: false, reason: 'IFF FRIENDLY — cannot target friendly aircraft' };
+  }
+  const airborne =
+    target.phase === 'launching' ||
+    target.phase === 'sortie' ||
+    target.phase === 'rtb' ||
+    target.phase === 'landing';
+  if (!airborne || !target.tracked) {
+    return { ok: false, reason: 'Enemy jet not tracked on radar' };
+  }
+
+  let bestLauncher: PlacedUnit | null = null;
+  let bestDistSq = Infinity;
+  let anyMatchingType = false;
+  let anyHasAmmo = false;
+  let blockedByAlt = false;
+  let blockedByReaction = false;
+  let minReactionRemaining = Infinity;
+
+  for (const u of world.units) {
+    if (u.type !== 'launcher' || u.destroyed || !u.interceptorDef) continue;
+    if (preferredVariant && u.variantId !== preferredVariant) continue;
+    anyMatchingType = true;
+    if (u.ammo <= 0) continue;
+    anyHasAmmo = true;
+    if (target.pos.y > u.interceptorDef.maxAltitude) {
+      blockedByAlt = true;
+      continue;
+    }
+    const dxL = u.eyePos.x - target.pos.x;
+    const dzL = u.eyePos.z - target.pos.z;
+    const dSq = dxL * dxL + dzL * dzL;
+    if (dSq > u.range * u.range) continue;
+
+    const req = u.interceptorDef.reactionTimeSec;
+    if (target.continuousTrackSec + 1e-6 < req) {
+      blockedByReaction = true;
+      minReactionRemaining = Math.min(minReactionRemaining, req - target.continuousTrackSec);
+      continue;
+    }
+
+    if (dSq < bestDistSq) {
+      bestDistSq = dSq;
+      bestLauncher = u;
+    }
+  }
+
+  if (!bestLauncher || !bestLauncher.interceptorDef) {
+    const label = preferredVariant ? getInterceptorDef(preferredVariant).shortName : 'Interceptor';
+    if (!anyMatchingType) return { ok: false, reason: `No ${label} launcher placed` };
+    if (!anyHasAmmo) return { ok: false, reason: `No ${label} interceptors left` };
+    if (blockedByReaction) {
+      return { ok: false, reason: `${label} acquiring jet lock (${minReactionRemaining.toFixed(1)}s)` };
+    }
+    if (blockedByAlt) {
+      const maxAlt = preferredVariant ? getInterceptorDef(preferredVariant).maxAltitude : 0;
+      return { ok: false, reason: `Enemy jet too high for ${label} (max ${maxAlt}m)` };
+    }
+    return { ok: false, reason: `Enemy jet out of ${label} range` };
+  }
+
+  const def = bestLauncher.interceptorDef;
+  bestLauncher.ammo -= 1;
+  world.interceptorsFired += 1;
+
+  const startPos = cloneVec3(bestLauncher.eyePos);
+  const toTarget = normalizeVec3(subVec3(target.pos, startPos));
+  const minUp = def.maxAltitude >= 120 ? 0.72 : 0.48;
+  const launchDir = normalizeVec3(vec3(toTarget.x, Math.max(minUp, toTarget.y + 0.35), toTarget.z));
+
+  const interceptor: Interceptor = {
+    id: world.nextInterceptorId++,
+    variantId: def.id,
+    def,
+    launcherId: bestLauncher.id,
+    launchPos: cloneVec3(startPos),
+    targetMissileId: -1,
+    targetCarrierAirId: target.id,
+    status: 'flying',
+    pos: cloneVec3(startPos),
+    prevPos: cloneVec3(startPos),
+    dir: launchDir,
+    speed: def.speed,
+    age: 0,
+    fuelRemaining: def.fuelSec,
+    lastKnownPos: cloneVec3(target.pos),
+    trackingTarget: true,
+    missedTarget: false,
+    missFlyPastTimer: 0,
+    rolledMissileIds: [],
+    history: [cloneVec3(startPos)],
+  };
+
+  world.interceptors.push(interceptor);
+  return { ok: true, interceptor };
+}
+
 function pushExplosion(world: SimWorld, pos: Vec3, kind: ExplosionKind): void {
   world.explosions.push({
     id: world.nextExplosionId++,
@@ -2415,6 +2545,39 @@ function runAutoFire(world: SimWorld, dt: number): void {
   for (const m of candidates) {
     for (const icDef of variantsByCost) {
       const res = fireInterceptor(world, m.id, icDef.id);
+      if (res.ok) {
+        world.autoFireTimer = CONFIG.interceptors.autoFireCooldown;
+        return;
+      }
+    }
+  }
+
+  // Also auto-engage tracked airborne enemy Carrier Su-57s within land SAM range!
+  const enemyJets = world.carrierAircraft
+    .filter((ac) => {
+      if (ac.side !== 'enemy' || !ac.tracked) return false;
+      if (
+        ac.phase !== 'launching' &&
+        ac.phase !== 'sortie' &&
+        ac.phase !== 'rtb' &&
+        ac.phase !== 'landing'
+      ) {
+        return false;
+      }
+      const alreadyChased = world.interceptors.some(
+        (ic) => ic.status === 'flying' && !ic.missedTarget && ic.targetCarrierAirId === ac.id,
+      );
+      return !alreadyChased;
+    })
+    .sort((a, b) => {
+      const da = (a.pos.x - city.x) ** 2 + (a.pos.z - city.z) ** 2;
+      const db = (b.pos.x - city.x) ** 2 + (b.pos.z - city.z) ** 2;
+      return da - db;
+    });
+
+  for (const jet of enemyJets) {
+    for (const icDef of variantsByCost) {
+      const res = fireInterceptorAtCarrierAir(world, jet.id, icDef.id);
       if (res.ok) {
         world.autoFireTimer = CONFIG.interceptors.autoFireCooldown;
         return;
@@ -2984,21 +3147,73 @@ export function stepWorld(world: SimWorld, dt: number): void {
       airUnits: world.airUnits,
       terrain: world.terrain,
       runwayDamaged: world.airport.runwayDamaged,
-      threats: world.missiles
-        .filter((m) => m.status === 'flying')
-        .map((m) => ({
-          id: m.id,
-          pos: m.tracked ? m.reportedPos : m.pos,
-          tracked: m.tracked,
-          isDecoy: m.def.isDecoy || m.revealedDecoy,
-        })),
+      threats: [
+        ...world.missiles
+          .filter((m) => m.status === 'flying')
+          .map((m) => ({
+            id: m.id,
+            pos: m.tracked ? m.reportedPos : m.pos,
+            tracked: m.tracked,
+            isDecoy: m.def.isDecoy || m.revealedDecoy,
+          })),
+        ...world.carrierAircraft
+          .filter(
+            (ac) =>
+              ac.side === 'enemy' &&
+              ac.tracked &&
+              (ac.phase === 'launching' ||
+                ac.phase === 'sortie' ||
+                ac.phase === 'rtb' ||
+                ac.phase === 'landing'),
+          )
+          .map((ac) => ({
+            id: -10000 - ac.id,
+            pos: ac.pos,
+            tracked: true,
+            isDecoy: false,
+          })),
+      ],
       onFireRafaleAam: (rafale, targetMissileId) => {
-        const target = world.missiles.find((m) => m.id === targetMissileId && m.status === 'flying');
-        if (!target) return false;
         const rCfg = CONFIG.airforce.rafale;
         const startPos = addVec3(rafale.pos, scaleVec3(rafale.dir, 10));
-        const aimDir = normalizeVec3(subVec3(target.reportedPos, startPos));
         const icDef = getInterceptorDef('long');
+
+        if (targetMissileId <= -10000) {
+          const acId = -targetMissileId - 10000;
+          const targetAir = world.carrierAircraft.find(
+            (a) => a.id === acId && a.side === 'enemy' && a.tracked,
+          );
+          if (!targetAir) return false;
+          const aimDir = normalizeVec3(subVec3(targetAir.pos, startPos));
+          world.interceptors.push({
+            id: world.nextInterceptorId++,
+            variantId: 'long',
+            def: icDef,
+            launcherId: -rafale.id,
+            launchPos: cloneVec3(startPos),
+            targetMissileId: -1,
+            targetCarrierAirId: targetAir.id,
+            status: 'flying',
+            pos: cloneVec3(startPos),
+            prevPos: cloneVec3(startPos),
+            dir: aimDir,
+            speed: rCfg.aamSpeed,
+            age: 0,
+            fuelRemaining: rCfg.aamFuelSec,
+            lastKnownPos: cloneVec3(targetAir.pos),
+            trackingTarget: true,
+            missedTarget: false,
+            missFlyPastTimer: 0,
+            rolledMissileIds: [],
+            history: [cloneVec3(startPos)],
+          });
+          world.interceptorsFired += 1;
+          return true;
+        }
+
+        const target = world.missiles.find((m) => m.id === targetMissileId && m.status === 'flying');
+        if (!target) return false;
+        const aimDir = normalizeVec3(subVec3(target.reportedPos, startPos));
         const ic: Interceptor = {
           id: world.nextInterceptorId++,
           variantId: 'long',
@@ -3076,19 +3291,36 @@ export function stepWorld(world: SimWorld, dt: number): void {
       continue;
     }
 
-    const target = world.missiles.find((m) => m.id === ic.targetMissileId);
-    if (target && target.status === 'flying' && target.tracked) {
-      const ageSinceScan = Math.max(0, world.time - target.lastScanTime);
-      const currentEst = addVec3(
-        target.reportedPos,
-        scaleVec3(target.dir, target.speed * ageSinceScan),
+    if (ic.targetCarrierAirId !== undefined) {
+      const targetAir = world.carrierAircraft.find(
+        (a) =>
+          a.id === ic.targetCarrierAirId &&
+          a.side === 'enemy' &&
+          (a.phase === 'launching' || a.phase === 'sortie' || a.phase === 'rtb' || a.phase === 'landing'),
       );
-      const distNow = distVec3(ic.pos, currentEst);
-      const leadT = Math.min(0.65, distNow / (ic.speed + target.speed + 1));
-      ic.lastKnownPos = addVec3(currentEst, scaleVec3(target.dir, target.speed * leadT));
-      ic.trackingTarget = true;
+      if (targetAir && targetAir.tracked) {
+        const distNow = distVec3(ic.pos, targetAir.pos);
+        const leadT = Math.min(0.55, distNow / (ic.speed + targetAir.speed + 1));
+        ic.lastKnownPos = addVec3(targetAir.pos, scaleVec3(targetAir.dir, targetAir.speed * leadT));
+        ic.trackingTarget = true;
+      } else {
+        ic.trackingTarget = false;
+      }
     } else {
-      ic.trackingTarget = false;
+      const target = world.missiles.find((m) => m.id === ic.targetMissileId);
+      if (target && target.status === 'flying' && target.tracked) {
+        const ageSinceScan = Math.max(0, world.time - target.lastScanTime);
+        const currentEst = addVec3(
+          target.reportedPos,
+          scaleVec3(target.dir, target.speed * ageSinceScan),
+        );
+        const distNow = distVec3(ic.pos, currentEst);
+        const leadT = Math.min(0.65, distNow / (ic.speed + target.speed + 1));
+        ic.lastKnownPos = addVec3(currentEst, scaleVec3(target.dir, target.speed * leadT));
+        ic.trackingTarget = true;
+      } else {
+        ic.trackingTarget = false;
+      }
     }
 
     const toGoal = subVec3(ic.lastKnownPos, ic.pos);
@@ -3126,6 +3358,47 @@ export function stepWorld(world: SimWorld, dt: number): void {
     ic.history.push(cloneVec3(ic.pos));
     if (ic.history.length > maxTrail) {
       ic.history.shift();
+    }
+
+    if (ic.targetCarrierAirId !== undefined) {
+      const targetAir = world.carrierAircraft.find(
+        (a) =>
+          a.id === ic.targetCarrierAirId &&
+          a.side === 'enemy' &&
+          (a.phase === 'launching' || a.phase === 'sortie' || a.phase === 'rtb' || a.phase === 'landing'),
+      );
+      const rollKey = -10000 - ic.targetCarrierAirId;
+      if (targetAir && !ic.rolledMissileIds.includes(rollKey)) {
+        const res = sweptSphereHit(ic.prevPos, ic.pos, targetAir.prevPos, targetAir.pos, ic.def.hitRadius + 16);
+        if (res.hit) {
+          ic.rolledMissileIds.push(rollKey);
+          const hp = CONFIG.hitProbability;
+          const distLaunch = distVec3(ic.launchPos, targetAir.pos);
+          const rangeFrac = Math.min(1.2, distLaunch / Math.max(1, ic.def.range));
+          const hitChance = Math.max(
+            hp.minChance,
+            Math.min(hp.maxChance, ic.def.baseHitChance - rangeFrac * hp.rangePenaltyMax - 0.12),
+          );
+          if (world.rng() < hitChance) {
+            targetAir.hp = Math.max(0, targetAir.hp - 1);
+            if (targetAir.hp <= 0) {
+              targetAir.phase = 'destroyed';
+              targetAir.tracked = false;
+              world.score += CONFIG.scoring.interceptReal;
+            }
+            ic.status = 'detonated';
+            ic.pos = cloneVec3(res.point);
+            pushExplosion(world, res.point, 'intercept');
+          } else {
+            ic.missedTarget = true;
+            ic.missFlyPastTimer = hp.missFlyPastSec;
+            ic.trackingTarget = false;
+            world.interceptorsMissed += 1;
+            pushExplosion(world, res.point, 'dud');
+          }
+          continue;
+        }
+      }
     }
 
     let hitMissile: Missile | null = null;

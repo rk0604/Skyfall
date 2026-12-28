@@ -280,6 +280,7 @@ export class MinimapView {
     }
     for (const ca of world.carrierAircraft) {
       if (ca.phase === 'hangered' || ca.phase === 'rearming' || ca.phase === 'destroyed') continue;
+      if (ca.side === 'enemy' && !ca.tracked && world.phase === 'wave') continue;
       ctx.fillStyle = ca.side === 'friendly' ? '#4ade80' : '#fb7185';
       ctx.beginPath();
       ctx.arc(ca.pos.x * sx, ca.pos.z * sz, 2.2, 0, Math.PI * 2);

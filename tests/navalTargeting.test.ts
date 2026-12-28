@@ -11,6 +11,8 @@ import {
   buyFriendlyShip,
   commandShipTarget,
   createWorld,
+  fireInterceptorAtCarrierAir,
+  placeUnit,
   setEnemyShipCount,
   startWave,
   stepWorld,
@@ -132,5 +134,56 @@ describe('Milestone 10D — Naval LOS Detection, 4-Tier Priority, Friendly-Fire 
     const destroyedCount = rafales.filter((a) => a.phase === 'destroyed').length;
     expect(aaFired).toBe(true);
     expect(destroyedCount).toBeGreaterThanOrEqual(1);
+  });
+
+  it('allows land-based SAM launchers to track and intercept enemy Carrier Su-57s while blocking friendly Rafales', () => {
+    const terrain = generateTerrain();
+    const world = createWorld(terrain);
+    world.unlimitedBudget = true;
+
+    // Place open-ground search radar + Long-Range SAM launcher
+    const radar = placeUnit(world, 'radar', 2250, 3100, 'search');
+    const sam = placeUnit(world, 'launcher', 2330, 3100, 'long');
+    expect(radar).not.toBeNull();
+    expect(sam).not.toBeNull();
+
+    buyFriendlyShip(world, 'carrier');
+    setEnemyShipCount(world, 'small', 0);
+    setEnemyShipCount(world, 'medium', 0);
+    setEnemyShipCount(world, 'large', 0);
+    setEnemyShipCount(world, 'carrier', 1);
+
+    startWave(world, { seed: 2026 });
+    world.missiles = [];
+    world.autoFire = true;
+
+    const enemySu = world.carrierAircraft.find((a) => a.side === 'enemy')!;
+    const friendlyRaf = world.carrierAircraft.find((a) => a.side === 'friendly')!;
+
+    // Place enemy Su-57 airborne inside radar + SAM envelope
+    enemySu.phase = 'sortie';
+    enemySu.pos = vec3(2550, 180, 3100);
+    enemySu.prevPos = vec3(2550, 180, 3100);
+    enemySu.tracked = true;
+    enemySu.continuousTrackSec = 2.0;
+
+    // Friendly Rafale must NEVER be targetable by land SAMs
+    friendlyRaf.phase = 'sortie';
+    friendlyRaf.pos = vec3(2500, 180, 3100);
+    const ffRes = fireInterceptorAtCarrierAir(world, friendlyRaf.id, 'long');
+    expect(ffRes.ok).toBe(false);
+
+    // Step simulation so land SAM auto-fire engages & hits the enemy Su-57
+    let firedAtEnemyJet = false;
+    const startHp = enemySu.hp;
+    const dt = 1 / 60;
+    for (let i = 0; i < 60 * 6; i++) {
+      stepWorld(world, dt);
+      if (world.interceptors.some((ic) => ic.targetCarrierAirId === enemySu.id)) {
+        firedAtEnemyJet = true;
+      }
+    }
+    expect(firedAtEnemyJet).toBe(true);
+    expect(enemySu.hp < startHp || (enemySu.phase as string) === 'destroyed').toBe(true);
   });
 });

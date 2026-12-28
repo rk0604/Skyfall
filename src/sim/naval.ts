@@ -101,6 +101,10 @@ export interface CarrierAircraft {
   divertedToAirport: boolean;
   orbitAngle: number;
   aiAccum: number;
+  /** True when detected by friendly ground radar, AWACS, or friendly warship sensors. */
+  tracked: boolean;
+  /** Uninterrupted continuous track time (seconds) for SAM reaction-time lock. */
+  continuousTrackSec: number;
 }
 
 export function canCarrierOperate(carrier: NavalShip | undefined): boolean {
@@ -140,6 +144,8 @@ export function createCarrierAirWing(carrier: NavalShip, startId: number): Carri
       divertedToAirport: false,
       orbitAngle: i * (Math.PI * 0.5),
       aiAccum: 0,
+      tracked: isFriendly,
+      continuousTrackSec: 0,
     });
   }
   return out;

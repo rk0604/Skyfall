@@ -16,7 +16,7 @@ import {
 } from '../models/naval';
 import { buildRafaleLowModel, buildRafaleModel } from '../models/rafale';
 import { buildSu57LowModel, buildSu57Model } from '../models/su57';
-import type { NavalShip, ShipClassId, ShipSide } from '../sim/naval';
+import type { CarrierAircraft, NavalShip, ShipClassId, ShipSide } from '../sim/naval';
 import type { SimWorld } from '../sim/world';
 
 interface ShipVisualInstance {
@@ -528,7 +528,8 @@ export class NavalView {
       if (
         ac.phase === 'hangered' ||
         ac.phase === 'rearming' ||
-        ac.phase === 'destroyed'
+        ac.phase === 'destroyed' ||
+        (ac.side === 'enemy' && !ac.tracked && world.phase === 'wave')
       ) {
         continue;
       }
@@ -568,6 +569,46 @@ export class NavalView {
     this.pathPosAttr.needsUpdate = true;
     this.pathLines.geometry.setDrawRange(0, lineVerts);
     this.pathLines.visible = lineVerts > 0;
+  }
+
+  /** Pick a tracked airborne enemy carrier jet (Su-57) near screen coordinates for SAM targeting. */
+  pickEnemyCarrierAir(
+    clientX: number,
+    clientY: number,
+    camera: THREE.Camera,
+    dom: HTMLElement,
+    world: SimWorld,
+    alpha: number,
+    maxPx = 42,
+  ): CarrierAircraft | null {
+    const rect = dom.getBoundingClientRect();
+    let best: CarrierAircraft | null = null;
+    let bestDistSq = maxPx * maxPx;
+
+    for (const ac of world.carrierAircraft) {
+      if (ac.side !== 'enemy' || !ac.tracked) continue;
+      if (
+        ac.phase !== 'launching' &&
+        ac.phase !== 'sortie' &&
+        ac.phase !== 'rtb' &&
+        ac.phase !== 'landing'
+      ) {
+        continue;
+      }
+      const x = ac.prevPos.x + (ac.pos.x - ac.prevPos.x) * alpha;
+      const y = ac.prevPos.y + (ac.pos.y - ac.prevPos.y) * alpha;
+      const z = ac.prevPos.z + (ac.pos.z - ac.prevPos.z) * alpha;
+      this.proj.set(x, y, z).project(camera);
+      if (this.proj.z > 1) continue;
+      const sx = rect.left + (this.proj.x * 0.5 + 0.5) * rect.width;
+      const sy = rect.top + (-this.proj.y * 0.5 + 0.5) * rect.height;
+      const dSq = (sx - clientX) ** 2 + (sy - clientY) ** 2;
+      if (dSq < bestDistSq) {
+        bestDistSq = dSq;
+        best = ac;
+      }
+    }
+    return best;
   }
 
   /** Pick an active warship near screen coordinates (clientX, clientY). */
