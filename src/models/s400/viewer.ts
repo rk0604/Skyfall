@@ -23,7 +23,7 @@ const viewButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('[da
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0xcbd5e1);
 
-const camera = new THREE.PerspectiveCamera(40, window.innerWidth / window.innerHeight, 0.2, 200);
+const camera = new THREE.PerspectiveCamera(40, window.innerWidth / window.innerHeight, 0.2, 400);
 
 // Low-power WebGL setup for laptops without a dedicated GPU
 const renderer = new THREE.WebGLRenderer({
@@ -41,7 +41,7 @@ const controls = new OrbitControls(camera, renderer.domElement);
 controls.enableDamping = false; // Allows true 0%-CPU on-demand rendering when idle
 controls.maxPolarAngle = Math.PI * 0.98; // Allow orbiting underneath aircraft
 controls.minDistance = 3;
-controls.maxDistance = 60;
+controls.maxDistance = 160;
 
 // Lighting (aligned with src/render/scene.ts + underside fill light)
 const hemi = new THREE.HemisphereLight(0xdfefff, 0x5c6b7a, 1.2);
@@ -106,10 +106,13 @@ function turntableLoop(now: number): void {
   lastFrameTime = now;
   turntablePhase += dt;
 
-  // Smooth banking flight showcase: continuous yaw orbit + realistic ±32 deg roll bank + gentle pitch
-  stagePivot.rotation.y = turntablePhase * 0.65;
-  stagePivot.rotation.z = Math.sin(turntablePhase * 1.1) * THREE.MathUtils.degToRad(32);
-  stagePivot.rotation.x = Math.sin(turntablePhase * 0.7) * THREE.MathUtils.degToRad(7);
+  // Smooth banking flight showcase + continuous AWACS rotodome spin if present
+  stagePivot.rotation.y = turntablePhase * 0.55;
+  stagePivot.rotation.z = Math.sin(turntablePhase * 1.0) * THREE.MathUtils.degToRad(26);
+  stagePivot.rotation.x = Math.sin(turntablePhase * 0.7) * THREE.MathUtils.degToRad(6);
+  if (currentRig?.parts.rotodome) {
+    currentRig.parts.rotodome.rotation.y = turntablePhase * 1.4;
+  }
 
   controls.update();
   renderer.render(scene, camera);
@@ -231,6 +234,15 @@ function loadModel(modelId: string): void {
   const bounds = computeBounds(stagePivot);
   currentTarget.copy(bounds.center);
   currentRadius = bounds.radius;
+
+  // Dynamically fit directional shadow frustum to current model size (supports 46 m AWACS cleanly)
+  const shadowSpan = Math.max(14, currentRadius * 1.35);
+  sun.shadow.camera.left = -shadowSpan;
+  sun.shadow.camera.right = shadowSpan;
+  sun.shadow.camera.top = shadowSpan;
+  sun.shadow.camera.bottom = -shadowSpan;
+  sun.shadow.camera.far = Math.max(80, shadowSpan * 4);
+  sun.shadow.camera.updateProjectionMatrix();
 
   const tris = currentRig.triangleCount;
   const limit = entry.maxTriangles ?? 5000;
