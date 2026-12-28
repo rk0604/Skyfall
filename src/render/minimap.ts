@@ -237,6 +237,31 @@ export class MinimapView {
       ctx.fill();
     }
 
+    // 9E Buyable Player Rafales & AWACS (+ AWACS radar range ring)
+    for (const au of world.airUnits) {
+      if (au.phase === 'destroyed') continue;
+      const ax = au.pos.x * sx;
+      const az = au.pos.z * sz;
+      if (au.kind === 'awacs') {
+        if (au.phase === 'transit' || au.phase === 'patrol' || au.phase === 'rtb') {
+          ctx.strokeStyle = 'rgba(56, 189, 248, 0.55)';
+          ctx.lineWidth = 1.2;
+          ctx.beginPath();
+          ctx.arc(ax, az, CONFIG.airforce.awacs.radarRange * sx, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+        ctx.fillStyle = '#38bdf8';
+        ctx.beginPath();
+        ctx.arc(ax, az, 3.2, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        ctx.fillStyle = '#4ade80';
+        ctx.beginPath();
+        ctx.arc(ax, az, 2.8, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
     // Placed radars & launchers (destroyed units shown as red X)
     for (const u of world.units) {
       const ux = u.pos.x * sx;

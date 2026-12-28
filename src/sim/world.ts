@@ -1,5 +1,13 @@
 import { CONFIG } from '../config';
 import {
+  createAirUnit,
+  evaluateAwacsTracking,
+  isAirUnitAirborne,
+  stepAirForce,
+  type FriendlyAirUnit,
+  type FriendlyAirUnitKind,
+} from './airforce';
+import {
   getInterceptorDef,
   getRadarDef,
   INTERCEPTOR_CATALOG,
@@ -223,6 +231,10 @@ export interface SimWorld {
   aircraft: FriendlyAircraft[];
   /** 9C Coastal Port (docks, cranes, cargo ships & unloading income). */
   port: PortState;
+  /** 9E Buyable Friendly Air Force (Rafale interceptors & E-3 AWACS based at the airport). */
+  airUnits: FriendlyAirUnit[];
+  nextAirUnitId: number;
+  airUnitsLost: number;
   score: number;
   planesLost: number;
   airportBuildingsLost: number;
@@ -279,6 +291,9 @@ export function createWorld(terrain: Terrain): SimWorld {
     powerPlant,
     aircraft,
     port,
+    airUnits: [],
+    nextAirUnitId: 1,
+    airUnitsLost: 0,
     score: 0,
     planesLost: 0,
     airportBuildingsLost: 0,
@@ -528,8 +543,118 @@ export function damageRunway(world: SimWorld): void {
   if (!world.airport.runwayDamaged) {
     world.airport.runwayDamaged = true;
     world.score += CONFIG.scoring.runwayHit;
+    // 9E: Ground all parked player aircraft immediately when runway is damaged.
+    for (const au of world.airUnits) {
+      if (au.phase === 'parked') au.phase = 'grounded';
+    }
   }
   pushExplosion(world, world.airport.runwayPos, 'city');
+}
+
+/** 9E: Purchase a Rafale fighter or E-3 AWACS based at the airport. */
+export function buyAirUnit(
+  world: SimWorld,
+  kind: FriendlyAirUnitKind,
+): { ok: boolean; unit?: FriendlyAirUnit; reason?: string } {
+  const cfg = kind === 'rafale' ? CONFIG.airforce.rafale : CONFIG.airforce.awacs;
+  const existing = world.airUnits.filter((u) => u.kind === kind && u.phase !== 'destroyed');
+  if (existing.length >= cfg.maxCount) {
+    return { ok: false, reason: `Max ${cfg.maxCount} ${kind === 'rafale' ? 'Rafales' : 'AWACS'} active` };
+  }
+  if (!world.unlimitedBudget && world.budget < cfg.cost) {
+    return { ok: false, reason: `Need $${cfg.cost} to buy ${kind === 'rafale' ? 'Rafale' : 'AWACS'}` };
+  }
+  if (!world.unlimitedBudget) world.budget -= cfg.cost;
+  const unit = createAirUnit(world.nextAirUnitId++, kind, existing.length, world.airport.runwayDamaged);
+  world.airUnits.push(unit);
+  return { ok: true, unit };
+}
+
+/** 9E: Order a player Rafale or AWACS to patrol / orbit around (x, z). */
+export function commandAirUnitPatrol(
+  world: SimWorld,
+  unitId: number,
+  x: number,
+  z: number,
+): { ok: boolean; reason?: string } {
+  const u = world.airUnits.find((a) => a.id === unitId && a.phase !== 'destroyed');
+  if (!u) return { ok: false, reason: 'Aircraft not found' };
+
+  const alt = u.kind === 'rafale' ? CONFIG.airforce.rafale.cruiseAlt : CONFIG.airforce.awacs.cruiseAlt;
+  u.patrolCenter = vec3(x, alt, z);
+  u.assignedTargetMissileId = null;
+
+  if (u.phase === 'parked' || u.phase === 'grounded') {
+    if (world.airport.runwayDamaged) {
+      u.phase = 'grounded';
+      return { ok: false, reason: 'Runway damaged — aircraft grounded' };
+    }
+    const A = CONFIG.airport;
+    u.phase = 'takeoff';
+    u.pos = vec3(A.runwayStartX + 24, A.groundY + 3.2, A.runwayZ);
+    u.prevPos = cloneVec3(u.pos);
+    u.dir = vec3(1, 0, 0);
+    u.speed = 24;
+  } else if (u.phase === 'patrol' || u.phase === 'engaging' || u.phase === 'rtb') {
+    u.phase = 'transit';
+  }
+  return { ok: true };
+}
+
+/** 9E: Order a player Rafale to intercept a specific tracked enemy missile. */
+export function commandAirUnitTarget(
+  world: SimWorld,
+  unitId: number,
+  missileId: number,
+): { ok: boolean; reason?: string } {
+  const u = world.airUnits.find((a) => a.id === unitId && a.phase !== 'destroyed');
+  if (!u || u.kind !== 'rafale') return { ok: false, reason: 'Select a Rafale to engage targets' };
+  const target = world.missiles.find((m) => m.id === missileId && m.status === 'flying' && m.tracked);
+  if (!target) return { ok: false, reason: 'Target not tracked' };
+
+  u.assignedTargetMissileId = target.id;
+  u.patrolCenter = vec3(target.pos.x, CONFIG.airforce.rafale.cruiseAlt, target.pos.z);
+
+  if (u.phase === 'parked' || u.phase === 'grounded') {
+    if (world.airport.runwayDamaged) {
+      u.phase = 'grounded';
+      return { ok: false, reason: 'Runway damaged — Rafale grounded' };
+    }
+    const A = CONFIG.airport;
+    u.phase = 'takeoff';
+    u.pos = vec3(A.runwayStartX + 24, A.groundY + 3.2, A.runwayZ);
+    u.prevPos = cloneVec3(u.pos);
+    u.dir = vec3(1, 0, 0);
+    u.speed = 24;
+  } else if (u.phase !== 'rearming' && u.phase !== 'takeoff') {
+    u.phase = 'engaging';
+  }
+  return { ok: true };
+}
+
+/** 9E: Order a player Rafale or AWACS to return to base and rearm/refuel. */
+export function commandAirUnitRtb(world: SimWorld, unitId: number): boolean {
+  const u = world.airUnits.find((a) => a.id === unitId && a.phase !== 'destroyed');
+  if (!u || !isAirUnitAirborne(u)) return false;
+  u.assignedTargetMissileId = null;
+  u.phase = 'rtb';
+  return true;
+}
+
+/** 9E: Damage or destroy a player Rafale or AWACS (AWACS loss immediately removes its radar coverage). */
+export function damageAirUnit(world: SimWorld, unitId: number, damage = 1): boolean {
+  const u = world.airUnits.find((a) => a.id === unitId && a.phase !== 'destroyed');
+  if (!u) return false;
+  u.hp = Math.max(0, u.hp - damage);
+  if (u.hp <= 0) {
+    u.phase = 'destroyed';
+    world.airUnitsLost += 1;
+    world.score += CONFIG.scoring.planeLost;
+    pushExplosion(world, u.pos, 'city');
+    return true;
+  }
+  pushExplosion(world, u.pos, 'intercept');
+  return false;
 }
 
 /** Damage the power plant (slows radar refresh & launcher reload) and deduct score. */
@@ -783,6 +908,29 @@ export function startWave(world: SimWorld, opts: StartWaveOptions = {}): boolean
   world.powerPlant = createPowerPlantState();
   world.aircraft = createAirportFleet(world.terrain);
   world.port = createPortState(world.terrain.seed);
+  // 9E: Restore purchased Rafales & AWACS to full HP/ammo/fuel for the new wave (re-launch if patrol assigned).
+  for (const au of world.airUnits) {
+    au.hp = au.maxHp;
+    au.ammo = au.maxAmmo;
+    au.fuelSec = au.maxFuelSec;
+    au.rearmTimer = 0;
+    au.fireCooldown = 0;
+    au.assignedTargetMissileId = null;
+    au.dir = vec3(1, 0, 0);
+    au.speed = 0;
+    au.bankRad = 0;
+    au.gear = 1;
+    if (au.patrolCenter) {
+      au.phase = 'takeoff';
+      au.pos = vec3(CONFIG.airport.runwayStartX + 24, CONFIG.airport.groundY + 3.2, CONFIG.airport.runwayZ);
+      au.prevPos = cloneVec3(au.pos);
+    } else {
+      au.phase = 'parked';
+      au.pos = cloneVec3(au.parkPos);
+      au.prevPos = cloneVec3(au.parkPos);
+    }
+  }
+  world.airUnitsLost = 0;
 
   const bridgeTargets: BridgeTargetSpec[] = getIntactBridges(world.roadGraph).map((b) => ({
     edgeId: b.id,
@@ -884,6 +1032,22 @@ export function returnToSetupKeepLayout(world: SimWorld): void {
   world.powerPlant = createPowerPlantState();
   world.aircraft = createAirportFleet(world.terrain);
   world.port = createPortState(world.terrain.seed);
+  for (const au of world.airUnits) {
+    au.hp = au.maxHp;
+    au.ammo = au.maxAmmo;
+    au.fuelSec = au.maxFuelSec;
+    au.rearmTimer = 0;
+    au.fireCooldown = 0;
+    au.assignedTargetMissileId = null;
+    au.pos = cloneVec3(au.parkPos);
+    au.prevPos = cloneVec3(au.parkPos);
+    au.dir = vec3(1, 0, 0);
+    au.speed = 0;
+    au.bankRad = 0;
+    au.gear = 1;
+    au.phase = 'parked';
+  }
+  world.airUnitsLost = 0;
   world.missiles = createWave(world.terrain, [], {
     seed: world.waveSeed,
     count: world.waveMissileCount,
@@ -930,6 +1094,9 @@ export function resetToSetup(world: SimWorld): void {
   world.powerPlant = createPowerPlantState();
   world.aircraft = createAirportFleet(world.terrain);
   world.port = createPortState(world.terrain.seed);
+  world.airUnits = [];
+  world.nextAirUnitId = 1;
+  world.airUnitsLost = 0;
   world.missiles = createWave(world.terrain);
   world.interceptors = [];
   world.interceptorsFired = 0;
@@ -980,7 +1147,7 @@ export function getLauncherTruck(world: SimWorld, launcher: PlacedUnit): Resuppl
   );
 }
 
-function evaluateRadarTracking(
+export function evaluateRadarTracking(
   world: SimWorld,
   pos: Vec3,
 ): { tracked: boolean; scanIntervalSec: number; decoyRevealMult: number } {
@@ -998,10 +1165,14 @@ function evaluateRadarTracking(
   }
 
   const refreshMult = powerPlantRadarRefreshMult(world.powerPlant);
+  // 9E: Combine ground radar tracking with airborne AWACS elevated LOS tracking!
+  const awacsEval = evaluateAwacsTracking(world.airUnits, world.terrain, pos);
+  const combinedTracked = tracked || awacsEval.tracked;
+  const groundScan = Number.isFinite(bestScan) ? bestScan * refreshMult : Infinity;
   return {
-    tracked,
-    scanIntervalSec: Number.isFinite(bestScan) ? bestScan * refreshMult : Infinity,
-    decoyRevealMult: bestReveal,
+    tracked: combinedTracked,
+    scanIntervalSec: Math.min(groundScan, awacsEval.scanIntervalSec),
+    decoyRevealMult: Math.max(bestReveal, awacsEval.decoyRevealMult),
   };
 }
 
@@ -1877,11 +2048,59 @@ export function stepWorld(world: SimWorld, dt: number): void {
     }
   }
 
-  // 2. Resupply trucks, launcher reloading & 9C coastal port economy.
+  // 2. Resupply trucks, launcher reloading, 9C coastal port economy & 9E friendly air force.
   stepResupply(world, dt);
   stepPort(world.port, dt, world.time, true, (ev) => {
     world.budget += ev.amount;
   });
+  stepAirForce(
+    {
+      airUnits: world.airUnits,
+      terrain: world.terrain,
+      runwayDamaged: world.airport.runwayDamaged,
+      threats: world.missiles
+        .filter((m) => m.status === 'flying')
+        .map((m) => ({
+          id: m.id,
+          pos: m.tracked ? m.reportedPos : m.pos,
+          tracked: m.tracked,
+          isDecoy: m.def.isDecoy || m.revealedDecoy,
+        })),
+      onFireRafaleAam: (rafale, targetMissileId) => {
+        const target = world.missiles.find((m) => m.id === targetMissileId && m.status === 'flying');
+        if (!target) return false;
+        const rCfg = CONFIG.airforce.rafale;
+        const startPos = addVec3(rafale.pos, scaleVec3(rafale.dir, 10));
+        const aimDir = normalizeVec3(subVec3(target.reportedPos, startPos));
+        const icDef = getInterceptorDef('long');
+        const ic: Interceptor = {
+          id: world.nextInterceptorId++,
+          variantId: 'long',
+          def: icDef,
+          launcherId: -rafale.id,
+          launchPos: cloneVec3(startPos),
+          targetMissileId: target.id,
+          status: 'flying',
+          pos: cloneVec3(startPos),
+          prevPos: cloneVec3(startPos),
+          dir: aimDir,
+          speed: rCfg.aamSpeed,
+          age: 0,
+          fuelRemaining: rCfg.aamFuelSec,
+          lastKnownPos: cloneVec3(target.reportedPos),
+          trackingTarget: true,
+          missedTarget: false,
+          missFlyPastTimer: 0,
+          rolledMissileIds: [],
+          history: [cloneVec3(startPos)],
+        };
+        world.interceptors.push(ic);
+        world.interceptorsFired += 1;
+        return true;
+      },
+    },
+    dt,
+  );
 
   // 3. Automated engagement (when enabled).
   runAutoFire(world, dt);

@@ -1,7 +1,9 @@
 import * as THREE from 'three';
 import { BenchmarkRunner } from './benchmark';
 import { CONFIG } from './config';
+import { AirForceView } from './render/airForceView';
 import { BlobShadowView } from './render/blobShadows';
+import { CameraDirector } from './render/cameraDirector';
 import { CameraRig } from './render/cameraRig';
 import { CityEffectsView } from './render/cityEffects';
 import { CityView } from './render/cityView';
@@ -42,8 +44,12 @@ import { workingCraneCount } from './sim/port';
 import { generateTerrain, pickTerrainRay } from './sim/terrain';
 import {
   ammoRemainingByVariant,
+  buyAirUnit,
   canPlaceUnit,
   cityHealth,
+  commandAirUnitPatrol,
+  commandAirUnitRtb,
+  commandAirUnitTarget,
   createWorld,
   estimateHitChanceForMissile,
   fireInterceptor,
@@ -155,6 +161,8 @@ async function bootstrap(): Promise<void> {
   const stress9View = new Stress9View();
   const cityView = new CityView();
   const portView = new PortView();
+  const airForceView = new AirForceView();
+  const cameraDirector = new CameraDirector();
   const cityEffects = new CityEffectsView();
   const blobShadows = new BlobShadowView();
   scene.add(
@@ -167,6 +175,7 @@ async function bootstrap(): Promise<void> {
     stress9View.group,
     cityView.group,
     portView.group,
+    airForceView.group,
     cityEffects.group,
     blobShadows.mesh,
   );
@@ -178,6 +187,7 @@ async function bootstrap(): Promise<void> {
   let hoveredPopup: PopupTarget = null;
   let radarFacingRad = 0; // 0 = North (-Z), rotated in 45° steps with X key
   let selectedUnitId: number | null = null;
+  let selectedAirUnitId: number | null = null;
   let hoveredMissileId: number | null = null;
   let hoveredAircraftId: number | null = null;
   let hoverPoint: { x: number; y: number; z: number } | null = null;
@@ -367,6 +377,34 @@ async function bootstrap(): Promise<void> {
 
       if (world.phase === 'setup') {
         if (setupTool.kind === 'select') {
+          const pickedAir = airForceView.pickAirUnit(
+            clientX,
+            clientY,
+            rig.camera,
+            renderer.domElement,
+            world,
+            lastAlpha,
+          );
+          if (pickedAir) {
+            selectedAirUnitId = pickedAir.id;
+            selectedUnitId = null;
+            showToast(`Selected ${pickedAir.callsign} — click map to set patrol/orbit`, true);
+            updateUI();
+            return;
+          }
+          if (selectedAirUnitId !== null) {
+            const pt = pickTerrain(clientX, clientY);
+            if (pt) {
+              const res = commandAirUnitPatrol(world, selectedAirUnitId, pt.x, pt.z);
+              if (res.ok) {
+                showToast('Patrol / orbit zone assigned (launches on wave start)', true);
+              } else if (res.reason) {
+                showToast(res.reason);
+              }
+              updateUI();
+              return;
+            }
+          }
           const u = pickUnit(clientX, clientY);
           selectedUnitId = u ? u.id : null;
           updateUI();
@@ -398,6 +436,26 @@ async function bootstrap(): Promise<void> {
 
       if (world.phase !== 'wave') return;
 
+      // 9E: Clicking a player Rafale or AWACS selects it for patrol/target/POV orders.
+      const pickedAir = airForceView.pickAirUnit(
+        clientX,
+        clientY,
+        rig.camera,
+        renderer.domElement,
+        world,
+        lastAlpha,
+      );
+      if (pickedAir) {
+        selectedAirUnitId = pickedAir.id;
+        selectedUnitId = null;
+        showToast(
+          `Selected ${pickedAir.callsign} — click map to patrol/orbit, missile to engage, or [V] Jet POV`,
+          true,
+        );
+        updateUI();
+        return;
+      }
+
       const missile = missileView.pickTrackedMissile(
         clientX,
         clientY,
@@ -407,6 +465,19 @@ async function bootstrap(): Promise<void> {
         lastAlpha,
       );
       if (missile) {
+        if (selectedAirUnitId !== null) {
+          const selAir = world.airUnits.find((a) => a.id === selectedAirUnitId && a.phase !== 'destroyed');
+          if (selAir && selAir.kind === 'rafale') {
+            const cmd = commandAirUnitTarget(world, selAir.id, missile.id);
+            if (cmd.ok) {
+              showToast(`${selAir.callsign} vectoring to intercept!`, true);
+            } else if (cmd.reason) {
+              showToast(cmd.reason);
+            }
+            updateUI();
+            return;
+          }
+        }
         let res = fireInterceptor(world, missile.id, world.selectedInterceptor);
         if (!res.ok && ammoRemainingByVariant(world, world.selectedInterceptor) === 0) {
           const fallback = fireInterceptor(world, missile.id);
@@ -417,6 +488,25 @@ async function bootstrap(): Promise<void> {
         }
         updateUI();
         return;
+      }
+
+      // If a Rafale or AWACS is selected, clicking terrain orders it to patrol/orbit there!
+      if (selectedAirUnitId !== null) {
+        const pt = pickTerrain(clientX, clientY);
+        if (pt) {
+          const res = commandAirUnitPatrol(world, selectedAirUnitId, pt.x, pt.z);
+          if (res.ok) {
+            const selAir = world.airUnits.find((a) => a.id === selectedAirUnitId);
+            showToast(
+              `${selAir?.callsign ?? 'Aircraft'} assigned to ${selAir?.kind === 'awacs' ? 'orbit' : 'patrol'} zone`,
+              true,
+            );
+          } else if (res.reason) {
+            showToast(res.reason);
+          }
+          updateUI();
+          return;
+        }
       }
 
       // Friendly civilian & Rafale aircraft can NEVER be targeted!
@@ -549,6 +639,13 @@ async function bootstrap(): Promise<void> {
       <div class="group-heading"><span>Launchers (Loadout)</span></div>
       <div class="btn-stack">${launcherBtnsHtml}</div>
 
+      <div class="group-heading"><span>Airbase Fleet (Airport)</span></div>
+      <div class="btn-stack">
+        <button class="side-tool-btn" id="btn-buy-rafale-setup" type="button"><span>+ Rafale Jet</span><span class="price-tag">$${CONFIG.airforce.rafale.cost}</span></button>
+        <button class="side-tool-btn" id="btn-buy-awacs-setup" type="button"><span>+ E-3 AWACS</span><span class="price-tag">$${CONFIG.airforce.awacs.cost}</span></button>
+      </div>
+      <div class="launcher-status-list" id="air-roster-setup"></div>
+
       <div class="action-row">
         <button class="tool-btn secondary" id="btn-undo" type="button">[Z] Undo</button>
         <button class="start-btn" id="btn-start" type="button">Start Wave</button>
@@ -567,6 +664,13 @@ async function bootstrap(): Promise<void> {
 
       <div class="group-heading"><span>Launchers &amp; Resupply</span></div>
       <div class="launcher-status-list" id="launcher-status-list"></div>
+
+      <div class="group-heading"><span>Airbase Fleet ([V] POV · [R] RTB)</span></div>
+      <div class="btn-stack">
+        <button class="side-tool-btn" id="btn-buy-rafale-wave" type="button"><span>+ Rafale Jet</span><span class="price-tag">$${CONFIG.airforce.rafale.cost}</span></button>
+        <button class="side-tool-btn" id="btn-buy-awacs-wave" type="button"><span>+ E-3 AWACS</span><span class="price-tag">$${CONFIG.airforce.awacs.cost}</span></button>
+      </div>
+      <div class="launcher-status-list" id="air-roster-wave"></div>
 
       <div class="group-heading"><span>Wave Actions</span></div>
       <div class="btn-stack">
@@ -588,6 +692,8 @@ async function bootstrap(): Promise<void> {
     <button class="hud-btn" id="btn-perf" type="button">[P] Perf</button>
     <button class="hud-btn" id="btn-graphics" type="button">[G] Graphics: High</button>
     <button class="hud-btn" id="btn-autofire" type="button">[T] Auto-Fire: OFF</button>
+    <button class="hud-btn" id="btn-killcam" type="button">[K] Kill-Cam: OFF</button>
+    <button class="hud-btn" id="btn-jetpov" type="button">[V] Cam: Tactical</button>
     <button class="hud-btn active-toggle" id="btn-unlimited" type="button">[U] Unlimited $: ON</button>
   `;
   document.body.appendChild(topRightEl);
@@ -610,6 +716,12 @@ async function bootstrap(): Promise<void> {
   const btnRoadWave = sidebarEl.querySelector<HTMLButtonElement>('#btn-road-wave')!;
   const waveRoadTag = sidebarEl.querySelector<HTMLSpanElement>('#wave-road-tag')!;
   const launcherStatusList = sidebarEl.querySelector<HTMLDivElement>('#launcher-status-list')!;
+  const btnBuyRafaleSetup = sidebarEl.querySelector<HTMLButtonElement>('#btn-buy-rafale-setup')!;
+  const btnBuyAwacsSetup = sidebarEl.querySelector<HTMLButtonElement>('#btn-buy-awacs-setup')!;
+  const btnBuyRafaleWave = sidebarEl.querySelector<HTMLButtonElement>('#btn-buy-rafale-wave')!;
+  const btnBuyAwacsWave = sidebarEl.querySelector<HTMLButtonElement>('#btn-buy-awacs-wave')!;
+  const airRosterSetup = sidebarEl.querySelector<HTMLDivElement>('#air-roster-setup')!;
+  const airRosterWave = sidebarEl.querySelector<HTMLDivElement>('#air-roster-wave')!;
   const btnRotateRadar = sidebarEl.querySelector<HTMLButtonElement>('#btn-rotate-radar')!;
   const btnWaveCountDec = sidebarEl.querySelector<HTMLButtonElement>('#btn-wave-count-dec')!;
   const btnWaveCountInc = sidebarEl.querySelector<HTMLButtonElement>('#btn-wave-count-inc')!;
@@ -631,6 +743,8 @@ async function bootstrap(): Promise<void> {
   const btnPerf = topRightEl.querySelector<HTMLButtonElement>('#btn-perf')!;
   const btnGraphics = topRightEl.querySelector<HTMLButtonElement>('#btn-graphics')!;
   const btnAutoFire = topRightEl.querySelector<HTMLButtonElement>('#btn-autofire')!;
+  const btnKillCam = topRightEl.querySelector<HTMLButtonElement>('#btn-killcam')!;
+  const btnJetPov = topRightEl.querySelector<HTMLButtonElement>('#btn-jetpov')!;
   const btnUnlimited = topRightEl.querySelector<HTMLButtonElement>('#btn-unlimited')!;
 
   function applyGraphicsQuality(q: GraphicsQuality): void {
@@ -818,6 +932,54 @@ async function bootstrap(): Promise<void> {
 
   function toggleUnlimitedBudget(): void {
     world.unlimitedBudget = !world.unlimitedBudget;
+    updateUI();
+  }
+
+  function handleBuyAir(kind: 'rafale' | 'awacs'): void {
+    const res = buyAirUnit(world, kind);
+    if (res.ok && res.unit) {
+      selectedAirUnitId = res.unit.id;
+      selectedUnitId = null;
+      if (world.phase === 'setup') setSetupTool({ kind: 'select' });
+      showToast(
+        `Bought ${res.unit.callsign} — click map to assign ${kind === 'awacs' ? 'orbit' : 'patrol'} zone`,
+        true,
+      );
+      updateUI();
+    } else if (res.reason) {
+      showToast(res.reason);
+    }
+  }
+
+  function toggleKillCam(): void {
+    cameraDirector.autoKillCam = !cameraDirector.autoKillCam;
+    if (!cameraDirector.autoKillCam && cameraDirector.mode === 'killcam') {
+      cameraDirector.resetToTactical();
+    }
+    updateUI();
+  }
+
+  function cycleSelectedJetPov(): void {
+    const sel =
+      selectedAirUnitId !== null
+        ? (world.airUnits.find((a) => a.id === selectedAirUnitId && a.phase !== 'destroyed') ?? null)
+        : (world.airUnits.find((a) => a.kind === 'rafale' && a.phase !== 'destroyed') ??
+          world.airUnits.find((a) => a.phase !== 'destroyed') ??
+          null);
+    if (!sel) {
+      cameraDirector.resetToTactical();
+      showToast('Buy a Rafale or AWACS first to use Jet POV');
+      updateUI();
+      return;
+    }
+    selectedAirUnitId = sel.id;
+    const mode = cameraDirector.cycleJetPov(sel);
+    showToast(
+      mode === 'tactical'
+        ? 'Camera: Tactical'
+        : `${sel.callsign} — ${mode === 'cockpit' ? 'Cockpit POV' : 'Wingman Chase'} ([Esc] to exit)`,
+      true,
+    );
     updateUI();
   }
 
@@ -1062,7 +1224,13 @@ async function bootstrap(): Promise<void> {
     applyGraphicsQuality(graphicsQuality === 'high' ? 'low' : 'high'),
   );
   btnAutoFire.addEventListener('click', toggleAutoFire);
+  btnKillCam.addEventListener('click', toggleKillCam);
+  btnJetPov.addEventListener('click', cycleSelectedJetPov);
   btnUnlimited.addEventListener('click', toggleUnlimitedBudget);
+  btnBuyRafaleSetup.addEventListener('click', () => handleBuyAir('rafale'));
+  btnBuyAwacsSetup.addEventListener('click', () => handleBuyAir('awacs'));
+  btnBuyRafaleWave.addEventListener('click', () => handleBuyAir('rafale'));
+  btnBuyAwacsWave.addEventListener('click', () => handleBuyAir('awacs'));
 
   const perfOverlay = new PerfOverlay(params.has('perf') || params.has('bench'));
   btnPerf.addEventListener('click', () => perfOverlay.toggle());
@@ -1097,6 +1265,7 @@ async function bootstrap(): Promise<void> {
       blobShadows.sync(world, 1, camDist);
       cityView.sync(world.cityDistricts, camDist);
       portView.sync(world.port, 1);
+      airForceView.sync(world, 1, camDist, selectedAirUnitId, null);
       cityEffects.update(world.cityDistricts, 0, true);
       renderer.render(scene, rig.camera);
     },
@@ -1112,6 +1281,25 @@ async function bootstrap(): Promise<void> {
       benchRunner.start('manual');
     } else if (e.code === 'KeyT' && !e.repeat) {
       toggleAutoFire();
+    } else if (e.code === 'KeyK' && !e.repeat) {
+      toggleKillCam();
+    } else if (e.code === 'KeyV' && !e.repeat) {
+      cycleSelectedJetPov();
+    } else if (e.code === 'KeyF' && !e.repeat) {
+      const sel =
+        selectedAirUnitId !== null
+          ? (world.airUnits.find((a) => a.id === selectedAirUnitId && a.phase !== 'destroyed') ?? null)
+          : (world.airUnits.find((a) => a.phase !== 'destroyed') ?? null);
+      if (sel) {
+        selectedAirUnitId = sel.id;
+        cameraDirector.followUnit(sel);
+        updateUI();
+      }
+    } else if (e.code === 'KeyR' && !e.repeat && selectedAirUnitId !== null && world.phase === 'wave') {
+      if (commandAirUnitRtb(world, selectedAirUnitId)) {
+        showToast('Aircraft returning to base to rearm/refuel', true);
+        updateUI();
+      }
     } else if (e.code === 'KeyU' && !e.repeat) {
       toggleUnlimitedBudget();
     } else if (e.code === 'KeyC' && !e.repeat && (world.phase === 'setup' || world.phase === 'wave')) {
@@ -1130,15 +1318,20 @@ async function bootstrap(): Promise<void> {
         updateUI();
       }
     } else if (e.code === 'Digit0' || e.code === 'Escape') {
-      if (isRoadModeActive() && roadAnchor) {
+      if (cameraDirector.mode !== 'tactical') {
+        cameraDirector.resetToTactical();
+        updateUI();
+      } else if (isRoadModeActive() && roadAnchor) {
         roadAnchor = null;
         roadEval = null;
         updateUI();
       } else if (world.phase === 'setup') {
+        selectedAirUnitId = null;
         setSetupTool({ kind: 'select' });
       } else {
         waveRoadMode = false;
         selectedUnitId = null;
+        selectedAirUnitId = null;
         updateUI();
       }
     } else if (e.code === 'Digit1' || e.code === 'Digit2' || e.code === 'Digit3') {
@@ -1487,6 +1680,7 @@ async function bootstrap(): Promise<void> {
     budgetKey: '',
     waveBarKey: '',
     launcherListKey: '',
+    airRosterKey: '',
     outcomeVisible: false,
     lastOutcomePhase: 'setup',
   };
@@ -1610,6 +1804,83 @@ async function bootstrap(): Promise<void> {
     if (btnUnlimited.textContent !== unlText) {
       btnUnlimited.textContent = unlText;
       btnUnlimited.classList.toggle('active-toggle', world.unlimitedBudget);
+    }
+
+    const kcText = `[K] Kill-Cam: ${cameraDirector.autoKillCam ? 'ON' : 'OFF'}`;
+    if (btnKillCam.textContent !== kcText) {
+      btnKillCam.textContent = kcText;
+      btnKillCam.classList.toggle('active-toggle', cameraDirector.autoKillCam);
+    }
+    const povText =
+      cameraDirector.mode === 'cockpit'
+        ? '[V] Cam: Cockpit'
+        : cameraDirector.mode === 'chase'
+          ? '[V] Cam: Chase'
+          : cameraDirector.mode === 'killcam'
+            ? '[V] Cam: Kill-Cam'
+            : '[V] Cam: Tactical';
+    if (btnJetPov.textContent !== povText) {
+      btnJetPov.textContent = povText;
+      btnJetPov.classList.toggle('active-toggle', cameraDirector.mode !== 'tactical');
+    }
+
+    // 9E Air Force Roster (updates only when air unit status/ammo/fuel changes).
+    const airRows = world.airUnits
+      .filter((a) => a.phase !== 'destroyed')
+      .map((a) => {
+        const fuelPct = Math.round((a.fuelSec / Math.max(1, a.maxFuelSec)) * 100);
+        const badge =
+          a.phase === 'grounded'
+            ? 'GRND'
+            : a.phase === 'rearming'
+              ? `ARM ${Math.ceil(a.rearmTimer)}s`
+              : a.phase === 'engaging'
+                ? 'ENG'
+                : a.phase === 'patrol'
+                  ? a.kind === 'awacs'
+                    ? 'ORBIT'
+                    : 'CAP'
+                  : a.phase === 'rtb' || a.phase === 'landing'
+                    ? 'RTB'
+                    : a.phase === 'takeoff' || a.phase === 'transit'
+                      ? 'FLY'
+                      : 'RDY';
+        const ammoStr = a.kind === 'rafale' ? `${a.ammo}/${a.maxAmmo}` : `${fuelPct}%`;
+        const cls =
+          a.phase === 'grounded'
+            ? 'crit'
+            : a.phase === 'rearming'
+              ? 'reload'
+              : a.phase === 'engaging'
+                ? 'truck'
+                : 'good';
+        return { id: a.id, label: a.callsign, ammo: ammoStr, badge, cls, selected: a.id === selectedAirUnitId };
+      });
+    const airKey = `${world.phase}:${selectedAirUnitId}:${airRows.map((r) => `${r.id}:${r.ammo}:${r.badge}`).join('|')}`;
+    if (hudCache.airRosterKey !== airKey) {
+      hudCache.airRosterKey = airKey;
+      const html =
+        airRows.length === 0
+          ? '<div class="launcher-row-empty">No aircraft bought</div>'
+          : airRows
+              .map(
+                (r) =>
+                  `<button class="launcher-status-row${r.selected ? ' active' : ''}" data-airid="${r.id}" type="button"><span>${r.label}</span><span class="l-ammo">${r.ammo}</span><span class="l-badge ${r.cls}">${r.badge}</span></button>`,
+              )
+              .join('');
+      const targetEl = isSetup ? airRosterSetup : airRosterWave;
+      targetEl.innerHTML = html;
+      targetEl.querySelectorAll<HTMLButtonElement>('[data-airid]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const aid = Number(btn.dataset.airid);
+          selectedAirUnitId = aid;
+          selectedUnitId = null;
+          if (world.phase === 'setup') setSetupTool({ kind: 'select' });
+          const au = world.airUnits.find((a) => a.id === aid);
+          if (au) rig.jumpTo(au.pos.x, au.pos.z, false);
+          updateUI();
+        });
+      });
     }
 
     if (isSetup) {
@@ -1856,7 +2127,8 @@ async function bootstrap(): Promise<void> {
 
     const simStart = performance.now();
     if (world.phase === 'wave' && !world.paused) {
-      const scale = world.slowMo ? CONFIG.sim.slowMoScale : 1;
+      const baseScale = world.slowMo ? CONFIG.sim.slowMoScale : 1;
+      const scale = Math.min(baseScale, cameraDirector.getTimeScale());
       accumulator += dtReal * scale;
       while (accumulator >= fixedDt) {
         stepWorld(world, fixedDt);
@@ -1934,6 +2206,14 @@ async function bootstrap(): Promise<void> {
     blobShadows.sync(world, lastAlpha, camDist);
     cityView.sync(world.cityDistricts, camDist);
     portView.sync(world.port, lastAlpha);
+    const directorActive = !benchRunner.active && cameraDirector.update(rig.camera, world, lastAlpha, dtReal);
+    airForceView.sync(
+      world,
+      lastAlpha,
+      directorActive ? 200 : camDist,
+      selectedAirUnitId,
+      directorActive ? cameraDirector.getHiddenAirUnitId() : null,
+    );
     cityEffects.update(world.cityDistricts, dtReal, world.paused);
     minimap?.update(world, rig, now);
     updateOddsBadge(lastAlpha);

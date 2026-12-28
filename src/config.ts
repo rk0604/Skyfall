@@ -240,6 +240,56 @@ export const CONFIG = {
     shipHitRadius: 38,
   },
 
+  /** 9E Buyable Friendly Air Force (Rafale interceptors & E-3 AWACS based at the airport). */
+  airforce: {
+    rafale: {
+      cost: 360,
+      maxCount: 8,
+      speed: 280,
+      cruiseAlt: 195,
+      maxFuelSec: 95,
+      rtbFuelSec: 22,
+      ammo: 4,
+      engageRange: 540,
+      fireCooldownSec: 1.5,
+      rearmTimeSec: 9.0,
+      aamSpeed: 480,
+      aamFuelSec: 6.5,
+      aamBaseHitChance: 0.78,
+      maxHp: 1,
+      hitRadius: 24,
+      patrolOrbitRadius: 220,
+    },
+    awacs: {
+      cost: 440,
+      maxCount: 2,
+      speed: 145,
+      cruiseAlt: 340,
+      maxFuelSec: 240,
+      rtbFuelSec: 32,
+      radarRange: 1380,
+      scanIntervalSec: 0.25,
+      decoyRevealMult: 1.45,
+      orbitRadius: 260,
+      rearmTimeSec: 12.0,
+      maxHp: 2,
+      hitRadius: 34,
+    },
+  },
+
+  /** 9E Single-Pass Cinematic Camera Director (Kill-Cam, Follow, Rafale Cockpit POV). */
+  cameraDirector: {
+    killCamTriggerDist: 165,
+    killCamDurationSec: 1.65,
+    killCamCooldownSec: 6.0,
+    killCamSlowMoScale: 0.35,
+    smoothLambda: 10,
+    chaseBackDist: 68,
+    chaseUpDist: 20,
+    cockpitForwardOffset: 10,
+    cockpitUpOffset: 3.4,
+  },
+
   /** 7D/8D/9C Score table (intercepts add, infrastructure, unit & civilian losses deduct). */
   scoring: {
     interceptReal: 150,
