@@ -11,6 +11,7 @@ import { FacilitiesView } from './render/facilitiesView';
 import { InterceptorView } from './render/interceptorView';
 import { MinimapView } from './render/minimap';
 import { MissileView } from './render/missileView';
+import { NavalView } from './render/navalView';
 import { PerfOverlay } from './render/perfOverlay';
 import { PortView } from './render/portView';
 import { RoadView } from './render/roadView';
@@ -39,17 +40,20 @@ import {
   snapRoadPoint,
   type RoadEvaluation,
 } from './sim/roads';
+import { SHIP_CLASS_LIST, type ShipClassId } from './sim/naval';
 import { Stress9Scenario } from './sim/stress9';
 import { workingCraneCount } from './sim/port';
 import { generateTerrainAsync, pickTerrainRay } from './sim/terrain';
 import {
   ammoRemainingByVariant,
   buyAirUnit,
+  buyFriendlyShip,
   canPlaceUnit,
   cityHealth,
   commandAirUnitPatrol,
   commandAirUnitRtb,
   commandAirUnitTarget,
+  commandShipMove,
   createWorld,
   estimateHitChanceForMissile,
   fireInterceptor,
@@ -61,6 +65,7 @@ import {
   replaceWorldTerrain,
   resetToSetup,
   returnToSetupKeepLayout,
+  setEnemyShipCount,
   startWave,
   stepAmbientAirport,
   stepWorld,
@@ -168,6 +173,7 @@ async function bootstrap(): Promise<void> {
   const stress9View = new Stress9View();
   const cityView = new CityView();
   const portView = new PortView();
+  const navalView = new NavalView();
   const airForceView = new AirForceView();
   const cameraDirector = new CameraDirector();
   const cityEffects = new CityEffectsView();
@@ -182,6 +188,7 @@ async function bootstrap(): Promise<void> {
     stress9View.group,
     cityView.group,
     portView.group,
+    navalView.group,
     airForceView.group,
     cityEffects.group,
     blobShadows.mesh,
@@ -195,6 +202,7 @@ async function bootstrap(): Promise<void> {
   let radarFacingRad = 0; // 0 = North (-Z), rotated in 45° steps with X key
   let selectedUnitId: number | null = null;
   let selectedAirUnitId: number | null = null;
+  let selectedShipId: number | null = null;
   let hoveredMissileId: number | null = null;
   let hoveredAircraftId: number | null = null;
   let hoverPoint: { x: number; y: number; z: number } | null = null;
@@ -270,6 +278,8 @@ async function bootstrap(): Promise<void> {
   const raycaster = new THREE.Raycaster();
   const ndc = new THREE.Vector2();
   const projVec = new THREE.Vector3();
+  const seaPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -CONFIG.terrain.seaLevel);
+  const seaHitVec = new THREE.Vector3();
 
   function pickTerrain(clientX: number, clientY: number): { x: number; y: number; z: number } | null {
     const rect = renderer.domElement.getBoundingClientRect();
@@ -278,7 +288,20 @@ async function bootstrap(): Promise<void> {
       -((clientY - rect.top) / rect.height) * 2 + 1,
     );
     raycaster.setFromCamera(ndc, rig.camera);
-    return pickTerrainRay(terrain, raycaster.ray.origin, raycaster.ray.direction);
+    const hit = pickTerrainRay(terrain, raycaster.ray.origin, raycaster.ray.direction);
+    if (hit) return hit;
+    // 10A: Support clicking the extended offshore sea plane (x in [terrain.width, seaMaxX]).
+    if (raycaster.ray.intersectPlane(seaPlane, seaHitVec)) {
+      if (
+        seaHitVec.x >= 0 &&
+        seaHitVec.x <= CONFIG.naval.seaMaxX &&
+        seaHitVec.z >= 0 &&
+        seaHitVec.z <= terrain.depth
+      ) {
+        return { x: seaHitVec.x, y: CONFIG.terrain.seaLevel, z: seaHitVec.z };
+      }
+    }
+    return null;
   }
 
   function pickUnit(clientX: number, clientY: number, maxPx = 30): PlacedUnit | null {
@@ -303,7 +326,7 @@ async function bootstrap(): Promise<void> {
   }
 
   const rig = new CameraRig(renderer.domElement, {
-    bounds: { width: terrain.width, depth: terrain.depth },
+    bounds: { width: CONFIG.naval.seaMaxX, depth: terrain.depth },
     onHover: (clientX, clientY) => {
       if (isRoadModeActive()) {
         hoveredMissileId = null;
@@ -384,6 +407,22 @@ async function bootstrap(): Promise<void> {
 
       if (world.phase === 'setup') {
         if (setupTool.kind === 'select') {
+          const pickedShip = navalView.pickShip(
+            clientX,
+            clientY,
+            rig.camera,
+            renderer.domElement,
+            world,
+            lastAlpha,
+          );
+          if (pickedShip && pickedShip.side === 'friendly') {
+            selectedShipId = pickedShip.id;
+            selectedAirUnitId = null;
+            selectedUnitId = null;
+            showToast(`Selected ${pickedShip.callsign} — click sea to set move waypoint`, true);
+            updateUI();
+            return;
+          }
           const pickedAir = airForceView.pickAirUnit(
             clientX,
             clientY,
@@ -408,6 +447,16 @@ async function bootstrap(): Promise<void> {
               } else if (res.reason) {
                 showToast(res.reason);
               }
+              updateUI();
+              return;
+            }
+          }
+          if (selectedShipId !== null) {
+            const pt = pickTerrain(clientX, clientY);
+            if (pt) {
+              const res = commandShipMove(world, selectedShipId, pt.x, pt.z);
+              if (res.ok) showToast('Ship route plotted over water', true);
+              else if (res.reason) showToast(res.reason);
               updateUI();
               return;
             }
@@ -442,6 +491,24 @@ async function bootstrap(): Promise<void> {
       }
 
       if (world.phase !== 'wave') return;
+
+      // 10A: Clicking a friendly warship selects it to move over water.
+      const pickedShip = navalView.pickShip(
+        clientX,
+        clientY,
+        rig.camera,
+        renderer.domElement,
+        world,
+        lastAlpha,
+      );
+      if (pickedShip && pickedShip.side === 'friendly') {
+        selectedShipId = pickedShip.id;
+        selectedAirUnitId = null;
+        selectedUnitId = null;
+        showToast(`Selected ${pickedShip.callsign} — click sea to move`, true);
+        updateUI();
+        return;
+      }
 
       // 9E: Clicking a player Rafale or AWACS selects it for patrol/target/POV orders.
       const pickedAir = airForceView.pickAirUnit(
@@ -495,6 +562,22 @@ async function bootstrap(): Promise<void> {
         }
         updateUI();
         return;
+      }
+
+      // If a friendly warship is selected, clicking water orders it along a water-only A* path!
+      if (selectedShipId !== null) {
+        const pt = pickTerrain(clientX, clientY);
+        if (pt) {
+          const res = commandShipMove(world, selectedShipId, pt.x, pt.z);
+          if (res.ok) {
+            const sh = world.navalShips.find((s) => s.id === selectedShipId);
+            showToast(`${sh?.callsign ?? 'Ship'} plotting course over water`, true);
+          } else if (res.reason) {
+            showToast(res.reason);
+          }
+          updateUI();
+          return;
+        }
       }
 
       // If a Rafale or AWACS is selected, clicking terrain orders it to patrol/orbit there!
@@ -653,6 +736,29 @@ async function bootstrap(): Promise<void> {
       </div>
       <div class="launcher-status-list" id="air-roster-setup"></div>
 
+      <div class="group-heading"><span>Naval Fleet (Buy Friendly)</span></div>
+      <div class="btn-stack">
+        <button class="side-tool-btn" data-buy-ship="small" type="button"><span>+ Small DD</span><span class="price-tag">$${CONFIG.naval.ships.small.cost}</span></button>
+        <button class="side-tool-btn" data-buy-ship="medium" type="button"><span>+ Med DD</span><span class="price-tag">$${CONFIG.naval.ships.medium.cost}</span></button>
+        <button class="side-tool-btn" data-buy-ship="large" type="button"><span>+ Large DD</span><span class="price-tag">$${CONFIG.naval.ships.large.cost}</span></button>
+        <button class="side-tool-btn" data-buy-ship="carrier" type="button"><span>+ Carrier</span><span class="price-tag">$${CONFIG.naval.ships.carrier.cost}</span></button>
+      </div>
+      <div class="launcher-status-list" id="naval-roster-setup"></div>
+
+      <div class="group-heading"><span>Enemy Fleet (Wave)</span></div>
+      <div class="wave-opt-grid" id="enemy-fleet-grid">
+        ${SHIP_CLASS_LIST.map(
+          (cls) => `<div class="wave-opt-row">
+            <span class="wave-opt-label">${CONFIG.naval.ships[cls].shortName}</span>
+            <div class="wave-opt-ctrl">
+              <button class="mini-btn" data-enemy-ship-dec="${cls}" type="button">−</button>
+              <strong id="enemy-ship-val-${cls}">${CONFIG.naval.defaultEnemyCounts[cls]}</strong>
+              <button class="mini-btn" data-enemy-ship-inc="${cls}" type="button">+</button>
+            </div>
+          </div>`,
+        ).join('')}
+      </div>
+
       <div class="action-row">
         <button class="tool-btn secondary" id="btn-undo" type="button">[Z] Undo</button>
         <button class="start-btn" id="btn-start" type="button">Start Wave</button>
@@ -678,6 +784,9 @@ async function bootstrap(): Promise<void> {
         <button class="side-tool-btn" id="btn-buy-awacs-wave" type="button"><span>+ E-3 AWACS</span><span class="price-tag">$${CONFIG.airforce.awacs.cost}</span></button>
       </div>
       <div class="launcher-status-list" id="air-roster-wave"></div>
+
+      <div class="group-heading"><span>Naval Fleet (Click Sea to Move)</span></div>
+      <div class="launcher-status-list" id="naval-roster-wave"></div>
 
       <div class="group-heading"><span>Wave Actions</span></div>
       <div class="btn-stack">
@@ -729,6 +838,9 @@ async function bootstrap(): Promise<void> {
   const btnBuyAwacsWave = sidebarEl.querySelector<HTMLButtonElement>('#btn-buy-awacs-wave')!;
   const airRosterSetup = sidebarEl.querySelector<HTMLDivElement>('#air-roster-setup')!;
   const airRosterWave = sidebarEl.querySelector<HTMLDivElement>('#air-roster-wave')!;
+  const navalRosterSetup = sidebarEl.querySelector<HTMLDivElement>('#naval-roster-setup')!;
+  const navalRosterWave = sidebarEl.querySelector<HTMLDivElement>('#naval-roster-wave')!;
+  const buyShipBtns = Array.from(sidebarEl.querySelectorAll<HTMLButtonElement>('[data-buy-ship]'));
   const btnRotateRadar = sidebarEl.querySelector<HTMLButtonElement>('#btn-rotate-radar')!;
   const btnWaveCountDec = sidebarEl.querySelector<HTMLButtonElement>('#btn-wave-count-dec')!;
   const btnWaveCountInc = sidebarEl.querySelector<HTMLButtonElement>('#btn-wave-count-inc')!;
@@ -1238,6 +1350,38 @@ async function bootstrap(): Promise<void> {
   btnBuyAwacsSetup.addEventListener('click', () => handleBuyAir('awacs'));
   btnBuyRafaleWave.addEventListener('click', () => handleBuyAir('rafale'));
   btnBuyAwacsWave.addEventListener('click', () => handleBuyAir('awacs'));
+  for (const b of buyShipBtns) {
+    const cls = b.dataset.buyShip as ShipClassId;
+    b.addEventListener('click', () => {
+      const res = buyFriendlyShip(world, cls);
+      if (res.ok && res.ship) {
+        selectedShipId = res.ship.id;
+        selectedAirUnitId = null;
+        selectedUnitId = null;
+        if (world.phase === 'setup') setSetupTool({ kind: 'select' });
+        rig.jumpTo(res.ship.pos.x, res.ship.pos.z, false);
+        showToast(`Bought ${res.ship.callsign} — click sea to move`, true);
+        updateUI();
+      } else if (res.reason) {
+        showToast(res.reason);
+      }
+    });
+  }
+  for (const cls of SHIP_CLASS_LIST) {
+    const dec = sidebarEl.querySelector<HTMLButtonElement>(`[data-enemy-ship-dec="${cls}"]`);
+    const inc = sidebarEl.querySelector<HTMLButtonElement>(`[data-enemy-ship-inc="${cls}"]`);
+    const valEl = sidebarEl.querySelector<HTMLElement>(`#enemy-ship-val-${cls}`);
+    dec?.addEventListener('click', () => {
+      const next = setEnemyShipCount(world, cls, world.enemyFleetConfig[cls] - 1);
+      if (valEl) valEl.textContent = String(next);
+      updateUI();
+    });
+    inc?.addEventListener('click', () => {
+      const next = setEnemyShipCount(world, cls, world.enemyFleetConfig[cls] + 1);
+      if (valEl) valEl.textContent = String(next);
+      updateUI();
+    });
+  }
 
   const perfOverlay = new PerfOverlay(params.has('perf') || params.has('bench'));
   btnPerf.addEventListener('click', () => perfOverlay.toggle());
@@ -1272,6 +1416,7 @@ async function bootstrap(): Promise<void> {
       blobShadows.sync(world, 1, camDist);
       cityView.sync(world.cityDistricts, camDist);
       portView.sync(world.port, 1);
+      navalView.sync(world, 1, 0, camDist, selectedShipId);
       airForceView.sync(world, 1, camDist, selectedAirUnitId, null);
       cityEffects.update(world.cityDistricts, 0, true);
       renderer.render(scene, rig.camera);
@@ -1688,6 +1833,7 @@ async function bootstrap(): Promise<void> {
     waveBarKey: '',
     launcherListKey: '',
     airRosterKey: '',
+    navalRosterKey: '',
     outcomeVisible: false,
     lastOutcomePhase: 'setup',
   };
@@ -1881,10 +2027,50 @@ async function bootstrap(): Promise<void> {
         btn.addEventListener('click', () => {
           const aid = Number(btn.dataset.airid);
           selectedAirUnitId = aid;
+          selectedShipId = null;
           selectedUnitId = null;
           if (world.phase === 'setup') setSetupTool({ kind: 'select' });
           const au = world.airUnits.find((a) => a.id === aid);
           if (au) rig.jumpTo(au.pos.x, au.pos.z, false);
+          updateUI();
+        });
+      });
+    }
+
+    // 10A Friendly Naval Fleet Roster
+    const shipRows = world.navalShips
+      .filter((s) => s.side === 'friendly' && s.status !== 'sunk')
+      .map((s) => ({
+        id: s.id,
+        label: s.callsign,
+        hp: `${s.hp}/${s.maxHp}`,
+        badge: s.status === 'sinking' ? 'SINK' : s.wpIndex < s.waypoints.length ? 'MOVE' : 'HOLD',
+        cls: s.status === 'sinking' ? 'crit' : s.hp < s.maxHp ? 'reload' : 'good',
+        selected: s.id === selectedShipId,
+      }));
+    const navalKey = `${world.phase}:${selectedShipId}:${shipRows.map((r) => `${r.id}:${r.hp}:${r.badge}`).join('|')}`;
+    if (hudCache.navalRosterKey !== navalKey) {
+      hudCache.navalRosterKey = navalKey;
+      const html =
+        shipRows.length === 0
+          ? '<div class="launcher-row-empty">No friendly ships bought</div>'
+          : shipRows
+              .map(
+                (r) =>
+                  `<button class="launcher-status-row${r.selected ? ' active' : ''}" data-shipid="${r.id}" type="button"><span>${r.label}</span><span class="l-ammo">${r.hp}</span><span class="l-badge ${r.cls}">${r.badge}</span></button>`,
+              )
+              .join('');
+      const targetEl = isSetup ? navalRosterSetup : navalRosterWave;
+      targetEl.innerHTML = html;
+      targetEl.querySelectorAll<HTMLButtonElement>('[data-shipid]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const sid = Number(btn.dataset.shipid);
+          selectedShipId = sid;
+          selectedAirUnitId = null;
+          selectedUnitId = null;
+          if (world.phase === 'setup') setSetupTool({ kind: 'select' });
+          const sh = world.navalShips.find((s) => s.id === sid);
+          if (sh) rig.jumpTo(sh.pos.x, sh.pos.z, false);
           updateUI();
         });
       });
@@ -2213,6 +2399,7 @@ async function bootstrap(): Promise<void> {
     blobShadows.sync(world, lastAlpha, camDist);
     cityView.sync(world.cityDistricts, camDist);
     portView.sync(world.port, lastAlpha);
+    navalView.sync(world, lastAlpha, dtReal, camDist, selectedShipId);
     const directorActive = !benchRunner.active && cameraDirector.update(rig.camera, world, lastAlpha, dtReal);
     airForceView.sync(
       world,

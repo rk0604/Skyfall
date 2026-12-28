@@ -38,10 +38,10 @@ export class MinimapView {
 
     this.container = document.createElement('div');
     this.container.className = 'minimap-wrap';
-    this.container.innerHTML = `<div class="minimap-header"><span>MAP ${terrain.width}×${terrain.depth} m</span><span class="minimap-sub">Click to jump</span></div>`;
+    this.container.innerHTML = `<div class="minimap-header"><span>MAP ${CONFIG.naval.seaMaxX}×${terrain.depth} m</span><span class="minimap-sub">Click to jump</span></div>`;
 
     this.canvas = document.createElement('canvas');
-    this.canvas.width = MAP_PX;
+    this.canvas.width = Math.round(MAP_PX * (CONFIG.naval.seaMaxX / terrain.depth));
     this.canvas.height = MAP_PX;
     this.canvas.className = 'minimap-canvas';
     this.container.appendChild(this.canvas);
@@ -140,12 +140,18 @@ export class MinimapView {
     this.lastDrawMs = nowMs;
 
     const ctx = this.ctx;
-    const sx = MAP_PX / this.terrain.width;
-    const sz = MAP_PX / this.terrain.depth;
+    const totalW = CONFIG.naval.seaMaxX;
+    const sx = this.canvas.width / totalW;
+    const sz = this.canvas.height / this.terrain.depth;
+    const terrainPxW = this.terrain.width * sx;
 
-    ctx.drawImage(this.terrainCanvas, 0, 0, MAP_PX, MAP_PX);
+    // Deep offshore eastern ocean background for [terrain.width, seaMaxX]
+    ctx.fillStyle = '#0369a1';
+    ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
+
+    ctx.drawImage(this.terrainCanvas, 0, 0, terrainPxW, this.canvas.height);
     if (this.hasCoverage) {
-      ctx.drawImage(this.coverageCanvas, 0, 0, MAP_PX, MAP_PX);
+      ctx.drawImage(this.coverageCanvas, 0, 0, terrainPxW, this.canvas.height);
     }
 
     // City marker
@@ -262,6 +268,16 @@ export class MinimapView {
       }
     }
 
+    // 10A Friendly & Enemy Naval Warships on minimap
+    for (const ns of world.navalShips) {
+      if (ns.status === 'sunk') continue;
+      const nx = ns.pos.x * sx;
+      const nz = ns.pos.z * sz;
+      const szPx = ns.shipClass === 'carrier' ? 5 : 3.5;
+      ctx.fillStyle = ns.side === 'friendly' ? '#38bdf8' : '#ef4444';
+      ctx.fillRect(nx - szPx * 0.5, nz - szPx * 0.5, szPx, szPx);
+    }
+
     // Placed radars & launchers (destroyed units shown as red X)
     for (const u of world.units) {
       const ux = u.pos.x * sx;
@@ -341,7 +357,7 @@ export class MinimapView {
     const rect = this.canvas.getBoundingClientRect();
     const u = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
     const v = Math.min(1, Math.max(0, (e.clientY - rect.top) / rect.height));
-    this.onJump(u * this.terrain.width, v * this.terrain.depth);
+    this.onJump(u * CONFIG.naval.seaMaxX, v * this.terrain.depth);
   }
 
   private onPointerDown = (e: PointerEvent): void => {

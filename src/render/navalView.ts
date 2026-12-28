@@ -1,0 +1,369 @@
+import * as THREE from 'three';
+import { CONFIG } from '../config';
+import {
+  buildLargeDestroyerLowModel,
+  buildLargeDestroyerModel,
+  buildMediumDestroyerLowModel,
+  buildMediumDestroyerModel,
+  buildSmallDestroyerLowModel,
+  buildSmallDestroyerModel,
+  type DestroyerModelRig,
+} from '../models/destroyers';
+import {
+  buildAircraftCarrierLowModel,
+  buildAircraftCarrierModel,
+  type CarrierModelRig,
+} from '../models/naval';
+import type { NavalShip, ShipClassId, ShipSide } from '../sim/naval';
+import type { SimWorld } from '../sim/world';
+
+interface ShipVisualInstance {
+  readonly shipId: number;
+  readonly side: ShipSide;
+  readonly shipClass: ShipClassId;
+  readonly root: THREE.Group;
+  readonly highPivot: THREE.Group;
+  readonly lowPivot: THREE.Group;
+  readonly destroyerRig?: DestroyerModelRig;
+  readonly carrierRig?: CarrierModelRig;
+}
+
+const MAX_SMOKE_PUFFS = 60;
+const MAX_HP_BAR_BOXES = 44; // 2 boxes (bg + fill) x up to 22 ships
+const MAX_LINE_VERTS = 256;
+
+/**
+ * 10A Naval Fleet Renderer:
+ * - Reuses existing full-detail & <500-tri low-LOD Destroyer and Carrier models
+ *   with automatic distance LOD switching.
+ * - Distinct friendly (blue-grey + cyan beacon) vs enemy (dark-stealth + red hull/crimson beacon)
+ *   colour schemes.
+ * - Single InstancedMesh for damage smoke plumes, single InstancedMesh for HP/ID bars,
+ *   and single LineSegments for selected ship A* water paths (zero per-frame allocations).
+ */
+export class NavalView {
+  readonly group = new THREE.Group();
+  private readonly instances = new Map<number, ShipVisualInstance>();
+  private readonly unitBox: THREE.BoxGeometry;
+  private readonly barMat: THREE.MeshBasicMaterial;
+  private readonly barMesh: THREE.InstancedMesh;
+  private readonly smokeMat: THREE.MeshBasicMaterial;
+  private readonly smokeMesh: THREE.InstancedMesh;
+  private readonly pathLines: THREE.LineSegments;
+  private readonly pathPosAttr: THREE.BufferAttribute;
+  private readonly selectRing: THREE.LineLoop;
+
+  private readonly dummy = new THREE.Object3D();
+  private readonly col = new THREE.Color();
+  private readonly proj = new THREE.Vector3();
+  private smokeElapsed = 0;
+
+  constructor() {
+    this.group.name = 'naval-fleets';
+
+    this.unitBox = new THREE.BoxGeometry(1, 1, 1);
+    this.barMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+    this.barMesh = new THREE.InstancedMesh(this.unitBox, this.barMat, MAX_HP_BAR_BOXES);
+    this.barMesh.frustumCulled = false;
+    this.barMesh.count = 0;
+
+    this.smokeMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.68,
+      depthWrite: false,
+    });
+    this.smokeMesh = new THREE.InstancedMesh(this.unitBox, this.smokeMat, MAX_SMOKE_PUFFS);
+    this.smokeMesh.frustumCulled = false;
+    this.smokeMesh.count = 0;
+
+    const lineBuf = new Float32Array(MAX_LINE_VERTS * 3);
+    this.pathPosAttr = new THREE.BufferAttribute(lineBuf, 3);
+    const lineGeom = new THREE.BufferGeometry();
+    lineGeom.setAttribute('position', this.pathPosAttr);
+    lineGeom.setDrawRange(0, 0);
+    this.pathLines = new THREE.LineSegments(
+      lineGeom,
+      new THREE.LineBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.85 }),
+    );
+    this.pathLines.frustumCulled = false;
+
+    const ringPts: THREE.Vector3[] = [];
+    for (let i = 0; i < 36; i++) {
+      const a = (i / 36) * Math.PI * 2;
+      ringPts.push(new THREE.Vector3(Math.cos(a), 0, Math.sin(a)));
+    }
+    this.selectRing = new THREE.LineLoop(
+      new THREE.BufferGeometry().setFromPoints(ringPts),
+      new THREE.LineBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.9 }),
+    );
+    this.selectRing.visible = false;
+    this.selectRing.frustumCulled = false;
+
+    this.group.add(this.barMesh, this.smokeMesh, this.pathLines, this.selectRing);
+  }
+
+  private getOrCreateInstance(ship: NavalShip): ShipVisualInstance {
+    let inst = this.instances.get(ship.id);
+    if (inst) return inst;
+
+    const root = new THREE.Group();
+    const highPivot = new THREE.Group();
+    const lowPivot = new THREE.Group();
+    // Existing carrier & destroyer models have bow facing -Z; rotate Math.PI so bow faces +Z (heading=0 -> +Z)
+    highPivot.rotation.y = Math.PI;
+    lowPivot.rotation.y = Math.PI;
+
+    const isFriendly = ship.side === 'friendly';
+    const scheme = isFriendly ? 'blue-grey' : 'dark-stealth';
+    const lowerHull = isFriendly ? 'black' : 'red';
+
+    let destroyerRig: DestroyerModelRig | undefined;
+    let carrierRig: CarrierModelRig | undefined;
+
+    if (ship.shipClass === 'carrier') {
+      carrierRig = buildAircraftCarrierModel(false);
+      carrierRig.setCarrierState({ showDeckRafale: 0 });
+      const lowRig = buildAircraftCarrierLowModel(false);
+      highPivot.add(carrierRig.root);
+      lowPivot.add(lowRig.root);
+
+      // High-contrast identification stripe on bow/island so friendly vs enemy carriers read immediately
+      const idBarMat = new THREE.MeshBasicMaterial({ color: isFriendly ? 0x38bdf8 : 0xef4444 });
+      const stripe = new THREE.Mesh(this.unitBox, idBarMat);
+      stripe.scale.set(44, 2.5, 18);
+      stripe.position.set(0, 20, -110);
+      highPivot.add(stripe);
+      const lowStripe = stripe.clone();
+      lowPivot.add(lowStripe);
+    } else {
+      if (ship.shipClass === 'large') {
+        destroyerRig = buildLargeDestroyerModel(scheme, lowerHull, false);
+        const lowRig = buildLargeDestroyerLowModel(scheme, lowerHull);
+        highPivot.add(destroyerRig.root);
+        lowPivot.add(lowRig.root);
+      } else if (ship.shipClass === 'medium') {
+        destroyerRig = buildMediumDestroyerModel(scheme, lowerHull, false);
+        const lowRig = buildMediumDestroyerLowModel(scheme, lowerHull);
+        highPivot.add(destroyerRig.root);
+        lowPivot.add(lowRig.root);
+      } else {
+        destroyerRig = buildSmallDestroyerModel(scheme, lowerHull, false);
+        const lowRig = buildSmallDestroyerLowModel(scheme, lowerHull);
+        highPivot.add(destroyerRig.root);
+        lowPivot.add(lowRig.root);
+      }
+    }
+
+    lowPivot.visible = false;
+    root.add(highPivot, lowPivot);
+    this.group.add(root);
+
+    inst = {
+      shipId: ship.id,
+      side: ship.side,
+      shipClass: ship.shipClass,
+      root,
+      highPivot,
+      lowPivot,
+      destroyerRig,
+      carrierRig,
+    };
+    this.instances.set(ship.id, inst);
+    return inst;
+  }
+
+  sync(
+    world: SimWorld,
+    alpha: number,
+    dtReal: number,
+    cameraDistance: number,
+    selectedShipId: number | null,
+  ): void {
+    const useLowLod = cameraDistance >= CONFIG.lod.hideSmallPropsDist;
+    if (!world.paused) this.smokeElapsed += dtReal * 0.55;
+
+    // Track active ship IDs so removed/reset ships are hidden cleanly
+    const seen = new Set<number>();
+    let barIdx = 0;
+    let smokeIdx = 0;
+    let lineVerts = 0;
+    let selectedShip: NavalShip | null = null;
+    const lineArr = this.pathPosAttr.array as Float32Array;
+
+    for (let i = 0; i < world.navalShips.length; i++) {
+      const s = world.navalShips[i];
+      if (s.status === 'sunk') continue;
+      seen.add(s.id);
+      if (s.id === selectedShipId) selectedShip = s;
+
+      const inst = this.getOrCreateInstance(s);
+      const x = s.prevPos.x + (s.pos.x - s.prevPos.x) * alpha;
+      const y = s.prevPos.y + (s.pos.y - s.prevPos.y) * alpha;
+      const z = s.prevPos.z + (s.pos.z - s.prevPos.z) * alpha;
+
+      inst.root.visible = true;
+      inst.root.position.set(x, y, z);
+      inst.root.rotation.set(s.sinkProgress * 0.25, s.headingRad, s.listAngleRad);
+      inst.highPivot.visible = !useLowLod;
+      inst.lowPivot.visible = useLowLod;
+
+      if (!useLowLod) {
+        if (inst.destroyerRig) {
+          inst.destroyerRig.setDestroyerState({
+            radarDeg: s.radarAngleDeg,
+            turretYawDeg: s.turretYawDeg,
+          });
+        } else if (inst.carrierRig) {
+          inst.carrierRig.setCarrierState({ radarDeg: s.radarAngleDeg });
+        }
+      }
+
+      // Floating faction ID & HP bar above active ships
+      if (s.status === 'active' && barIdx + 2 <= MAX_HP_BAR_BOXES) {
+        const barW = s.shipClass === 'carrier' ? 92 : 54;
+        const barY = y + (s.shipClass === 'carrier' ? 68 : 44);
+        // Dark backing
+        this.dummy.position.set(x, barY, z);
+        this.dummy.rotation.set(0, 0, 0);
+        this.dummy.scale.set(barW + 4, 4.2, 4.2);
+        this.dummy.updateMatrix();
+        this.barMesh.setMatrixAt(barIdx, this.dummy.matrix);
+        this.col.setHex(0x0f172a);
+        this.barMesh.setColorAt(barIdx, this.col);
+        barIdx++;
+
+        // Faction-colored health fill (cyan for friendly, crimson for enemy)
+        const frac = Math.max(0.06, s.hp / Math.max(1, s.maxHp));
+        const fillW = barW * frac;
+        this.dummy.position.set(x - (barW - fillW) * 0.5, barY + 0.3, z + 0.6);
+        this.dummy.scale.set(fillW, 3.2, 3.6);
+        this.dummy.updateMatrix();
+        this.barMesh.setMatrixAt(barIdx, this.dummy.matrix);
+        this.col.setHex(
+          s.side === 'friendly'
+            ? frac > 0.45
+              ? 0x38bdf8
+              : 0xfacc15
+            : 0xef4444,
+        );
+        this.barMesh.setColorAt(barIdx, this.col);
+        barIdx++;
+      }
+
+      // Damage / sinking smoke plumes
+      if (s.hp < s.maxHp && smokeIdx + 3 <= MAX_SMOKE_PUFFS) {
+        const puffs = s.status === 'sinking' ? 4 : 2;
+        for (let k = 0; k < puffs && smokeIdx < MAX_SMOKE_PUFFS; k++) {
+          const t = (this.smokeElapsed + k / puffs + s.id * 0.17) % 1;
+          const rise = t * 52;
+          const sc = (5 + t * 11) * (1 - t * 0.4);
+          this.dummy.position.set(
+            x + Math.sin(t * 5 + s.id) * 6 + t * 10,
+            y + 24 + rise,
+            z + Math.cos(t * 4 + s.id) * 5,
+          );
+          this.dummy.rotation.set(t * 2, t * 3, 0);
+          this.dummy.scale.setScalar(Math.max(0.2, sc));
+          this.dummy.updateMatrix();
+          this.smokeMesh.setMatrixAt(smokeIdx, this.dummy.matrix);
+          this.col.setHex(k === 0 ? 0xf97316 : 0x334155);
+          this.smokeMesh.setColorAt(smokeIdx, this.col);
+          smokeIdx++;
+        }
+      }
+    }
+
+    // Hide any cached instances whose ship was sunk or removed on reset
+    for (const [id, inst] of this.instances) {
+      if (!seen.has(id)) {
+        inst.root.visible = false;
+      }
+    }
+
+    // Selection ring + A* water waypoint path for selected friendly ship
+    if (selectedShip && selectedShip.status === 'active') {
+      const sx = selectedShip.prevPos.x + (selectedShip.pos.x - selectedShip.prevPos.x) * alpha;
+      const sz = selectedShip.prevPos.z + (selectedShip.pos.z - selectedShip.prevPos.z) * alpha;
+      this.selectRing.visible = true;
+      this.selectRing.position.set(sx, CONFIG.terrain.seaLevel + 2.5, sz);
+      this.selectRing.scale.setScalar(selectedShip.radius * 1.15);
+
+      if (selectedShip.wpIndex < selectedShip.waypoints.length) {
+        let px = sx;
+        let pz = sz;
+        const ly = CONFIG.terrain.seaLevel + 4.0;
+        for (let w = selectedShip.wpIndex; w < selectedShip.waypoints.length && lineVerts + 2 <= MAX_LINE_VERTS; w++) {
+          const wp = selectedShip.waypoints[w];
+          lineArr[lineVerts * 3] = px;
+          lineArr[lineVerts * 3 + 1] = ly;
+          lineArr[lineVerts * 3 + 2] = pz;
+          lineArr[(lineVerts + 1) * 3] = wp.x;
+          lineArr[(lineVerts + 1) * 3 + 1] = ly;
+          lineArr[(lineVerts + 1) * 3 + 2] = wp.z;
+          lineVerts += 2;
+          px = wp.x;
+          pz = wp.z;
+        }
+      }
+    } else {
+      this.selectRing.visible = false;
+    }
+
+    this.barMesh.count = barIdx;
+    this.barMesh.visible = barIdx > 0;
+    this.barMesh.instanceMatrix.needsUpdate = true;
+    if (this.barMesh.instanceColor) this.barMesh.instanceColor.needsUpdate = true;
+
+    this.smokeMesh.count = smokeIdx;
+    this.smokeMesh.visible = smokeIdx > 0;
+    this.smokeMesh.instanceMatrix.needsUpdate = true;
+    if (this.smokeMesh.instanceColor) this.smokeMesh.instanceColor.needsUpdate = true;
+
+    this.pathPosAttr.needsUpdate = true;
+    this.pathLines.geometry.setDrawRange(0, lineVerts);
+    this.pathLines.visible = lineVerts > 0;
+  }
+
+  /** Pick an active warship near screen coordinates (clientX, clientY). */
+  pickShip(
+    clientX: number,
+    clientY: number,
+    camera: THREE.Camera,
+    dom: HTMLElement,
+    world: SimWorld,
+    alpha: number,
+    maxPx = 38,
+  ): NavalShip | null {
+    const rect = dom.getBoundingClientRect();
+    let best: NavalShip | null = null;
+    let bestDistSq = maxPx * maxPx;
+
+    for (const s of world.navalShips) {
+      if (s.status !== 'active') continue;
+      const x = s.prevPos.x + (s.pos.x - s.prevPos.x) * alpha;
+      const y = s.pos.y + 18;
+      const z = s.prevPos.z + (s.pos.z - s.prevPos.z) * alpha;
+      this.proj.set(x, y, z).project(camera);
+      if (this.proj.z > 1) continue;
+      const sx = rect.left + (this.proj.x * 0.5 + 0.5) * rect.width;
+      const sy = rect.top + (-this.proj.y * 0.5 + 0.5) * rect.height;
+      const dSq = (sx - clientX) ** 2 + (sy - clientY) ** 2;
+      if (dSq < bestDistSq) {
+        bestDistSq = dSq;
+        best = s;
+      }
+    }
+    return best;
+  }
+
+  dispose(): void {
+    this.unitBox.dispose();
+    this.barMat.dispose();
+    this.smokeMat.dispose();
+    this.pathLines.geometry.dispose();
+    (this.pathLines.material as THREE.Material).dispose();
+    this.selectRing.geometry.dispose();
+    (this.selectRing.material as THREE.Material).dispose();
+  }
+}

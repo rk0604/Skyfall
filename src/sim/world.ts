@@ -38,6 +38,17 @@ import {
   type PowerPlantState,
 } from './facilities';
 import {
+  buildWaterNavGrid,
+  createNavalShip,
+  findWaterPath,
+  pickFriendlyShipSpawn,
+  spawnEnemyFleet,
+  stepNavalFleet,
+  type NavalShip,
+  type ShipClassId,
+  type WaterNavGrid,
+} from './naval';
+import {
   createPortState,
   damageCrane,
   damageShip,
@@ -235,6 +246,13 @@ export interface SimWorld {
   airUnits: FriendlyAirUnit[];
   nextAirUnitId: number;
   airUnitsLost: number;
+  /** 10A-10D Naval Warfare (water A* nav grid, friendly & enemy fleets). */
+  waterNav: WaterNavGrid;
+  navalShips: NavalShip[];
+  nextNavalShipId: number;
+  enemyFleetConfig: Record<ShipClassId, number>;
+  friendlyShipsLost: number;
+  enemyShipsSunk: number;
   score: number;
   planesLost: number;
   airportBuildingsLost: number;
@@ -254,6 +272,7 @@ export function createWorld(terrain: Terrain): SimWorld {
   const powerPlant = createPowerPlantState();
   const aircraft = createAirportFleet(terrain);
   const port = createPortState(terrain.seed);
+  const waterNav = buildWaterNavGrid(terrain);
   return {
     terrain,
     phase: 'setup',
@@ -294,6 +313,12 @@ export function createWorld(terrain: Terrain): SimWorld {
     airUnits: [],
     nextAirUnitId: 1,
     airUnitsLost: 0,
+    waterNav,
+    navalShips: [],
+    nextNavalShipId: 1,
+    enemyFleetConfig: { ...CONFIG.naval.defaultEnemyCounts },
+    friendlyShipsLost: 0,
+    enemyShipsSunk: 0,
     score: 0,
     planesLost: 0,
     airportBuildingsLost: 0,
@@ -657,6 +682,86 @@ export function damageAirUnit(world: SimWorld, unitId: number, damage = 1): bool
   return false;
 }
 
+/** 10A: Buy a friendly warship (Small/Medium/Large Destroyer or Aircraft Carrier). */
+export function buyFriendlyShip(
+  world: SimWorld,
+  shipClass: ShipClassId,
+): { ok: boolean; ship?: NavalShip; reason?: string } {
+  const spec = CONFIG.naval.ships[shipClass];
+  const existing = world.navalShips.filter(
+    (s) => s.side === 'friendly' && s.shipClass === shipClass && s.status !== 'sunk',
+  );
+  if (existing.length >= spec.maxPerSide) {
+    return { ok: false, reason: `Max ${spec.maxPerSide} friendly ${spec.name}(s)` };
+  }
+  if (!world.unlimitedBudget && world.budget < spec.cost) {
+    return { ok: false, reason: `Need $${spec.cost} to buy ${spec.name}` };
+  }
+  if (!world.unlimitedBudget) world.budget -= spec.cost;
+  const spawn = pickFriendlyShipSpawn(world.waterNav, world.navalShips, shipClass);
+  // Friendly ships start facing North (Math.PI = -Z) toward incoming northern threats
+  const ship = createNavalShip(world.nextNavalShipId++, 'friendly', shipClass, spawn.x, spawn.z, Math.PI);
+  world.navalShips.push(ship);
+  return { ok: true, ship };
+}
+
+/** 10A: Set how many enemy ships of a given class arrive when the wave starts (Setup). */
+export function setEnemyShipCount(
+  world: SimWorld,
+  shipClass: ShipClassId,
+  count: number,
+): number {
+  const max = CONFIG.naval.ships[shipClass].maxPerSide;
+  const clamped = Math.max(0, Math.min(max, Math.round(count)));
+  world.enemyFleetConfig[shipClass] = clamped;
+  return clamped;
+}
+
+/** 10A: Command a friendly ship to move to world water coordinates (wx, wz) via water-only A*. */
+export function commandShipMove(
+  world: SimWorld,
+  shipId: number,
+  wx: number,
+  wz: number,
+): { ok: boolean; reason?: string } {
+  const ship = world.navalShips.find(
+    (s) => s.id === shipId && s.side === 'friendly' && s.status === 'active',
+  );
+  if (!ship) return { ok: false, reason: 'Friendly ship not found' };
+  const path = findWaterPath(world.waterNav, ship.pos.x, ship.pos.z, wx, wz);
+  if (!path || path.length === 0) {
+    return { ok: false, reason: 'Destination must be in navigable water' };
+  }
+  ship.waypoints = path;
+  ship.wpIndex = 0;
+  return { ok: true };
+}
+
+/** 10A: Apply damage to a friendly or enemy warship; begins sinking animation at 0 HP. */
+export function damageNavalShip(world: SimWorld, shipId: number, damage = 1): boolean {
+  const ship = world.navalShips.find((s) => s.id === shipId && s.status === 'active');
+  if (!ship) return false;
+  ship.hp = Math.max(0, ship.hp - damage);
+  if (ship.hp <= 0) {
+    ship.status = 'sinking';
+    ship.waypoints = [];
+    ship.wpIndex = 0;
+    ship.currentTargetShipId = null;
+    ship.manualTargetShipId = null;
+    if (ship.side === 'enemy') {
+      world.enemyShipsSunk += 1;
+      world.score += CONFIG.scoring.enemyShipSunk;
+    } else {
+      world.friendlyShipsLost += 1;
+      world.score += CONFIG.scoring.friendlyShipLost;
+    }
+    pushExplosion(world, ship.pos, 'city');
+    return true;
+  }
+  pushExplosion(world, ship.pos, 'intercept');
+  return false;
+}
+
 /** Damage the power plant (slows radar refresh & launcher reload) and deduct score. */
 export function damagePowerPlant(world: SimWorld): void {
   if (world.powerPlant.hp > 0) {
@@ -944,6 +1049,29 @@ export function startWave(world: SimWorld, opts: StartWaveOptions = {}): boolean
     }
   }
   world.airUnitsLost = 0;
+  // 10A: Restore friendly warships & spawn the configured enemy fleet for the wave.
+  const friendlies = world.navalShips.filter((s) => s.side === 'friendly');
+  for (const fs of friendlies) {
+    fs.status = 'active';
+    fs.hp = fs.maxHp;
+    fs.sinkProgress = 0;
+    fs.listAngleRad = 0;
+    fs.pos = cloneVec3(fs.spawnPos);
+    fs.prevPos = cloneVec3(fs.spawnPos);
+    fs.headingRad = fs.spawnHeadingRad;
+    fs.speed = 0;
+    fs.cruiseMissiles = fs.maxCruiseMissiles;
+    fs.gunCooldown = 0;
+    fs.manualTargetShipId = null;
+    fs.currentTargetShipId = null;
+    fs.attackedByShipId = null;
+    fs.attackedTimer = 0;
+  }
+  const enemies = spawnEnemyFleet(world.waterNav, world.enemyFleetConfig, world.nextNavalShipId);
+  world.nextNavalShipId += enemies.length;
+  world.navalShips = [...friendlies, ...enemies];
+  world.friendlyShipsLost = 0;
+  world.enemyShipsSunk = 0;
 
   const bridgeTargets: BridgeTargetSpec[] = getIntactBridges(world.roadGraph).map((b) => ({
     edgeId: b.id,
@@ -1061,6 +1189,22 @@ export function returnToSetupKeepLayout(world: SimWorld): void {
     au.phase = 'parked';
   }
   world.airUnitsLost = 0;
+  world.navalShips = world.navalShips.filter((s) => s.side === 'friendly');
+  for (const fs of world.navalShips) {
+    fs.status = 'active';
+    fs.hp = fs.maxHp;
+    fs.sinkProgress = 0;
+    fs.listAngleRad = 0;
+    fs.pos = cloneVec3(fs.spawnPos);
+    fs.prevPos = cloneVec3(fs.spawnPos);
+    fs.headingRad = fs.spawnHeadingRad;
+    fs.speed = 0;
+    fs.waypoints = [];
+    fs.wpIndex = 0;
+    fs.cruiseMissiles = fs.maxCruiseMissiles;
+  }
+  world.friendlyShipsLost = 0;
+  world.enemyShipsSunk = 0;
   world.missiles = createWave(world.terrain, [], {
     seed: world.waveSeed,
     count: world.waveMissileCount,
@@ -1110,6 +1254,11 @@ export function resetToSetup(world: SimWorld): void {
   world.airUnits = [];
   world.nextAirUnitId = 1;
   world.airUnitsLost = 0;
+  world.waterNav = buildWaterNavGrid(world.terrain);
+  world.navalShips = [];
+  world.nextNavalShipId = 1;
+  world.friendlyShipsLost = 0;
+  world.enemyShipsSunk = 0;
   world.missiles = createWave(world.terrain);
   world.interceptors = [];
   world.interceptorsFired = 0;
@@ -2061,11 +2210,12 @@ export function stepWorld(world: SimWorld, dt: number): void {
     }
   }
 
-  // 2. Resupply trucks, launcher reloading, 9C coastal port economy & 9E friendly air force.
+  // 2. Resupply trucks, launcher reloading, 9C coastal port economy, 9E air force & 10A naval fleets.
   stepResupply(world, dt);
   stepPort(world.port, dt, world.time, true, (ev) => {
     world.budget += ev.amount;
   });
+  stepNavalFleet(world.navalShips, world.waterNav, dt);
   stepAirForce(
     {
       airUnits: world.airUnits,

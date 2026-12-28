@@ -167,10 +167,10 @@ export function generateTerrainV2(
         continue;
       }
       // Domain-warped rolling hills (10..36 m across the whole landmass; 2-octave fast warp)
-      const qx = wx + landOffX + (fbm(wx * 0.00075, wz * 0.00075, seed + 11, 2) - 0.5) * 320;
-      const qz = wz + landOffZ + (fbm(wx * 0.00075 + 7.3, wz * 0.00075 + 2.9, seed + 17, 2) - 0.5) * 320;
-      const macroRoll = fbm(qx * 0.0009, qz * 0.0009, seed + 23, 3); // 0..1
-      const midRoll = fbm(wx * 0.0024, wz * 0.0024, seed + 29, 2); // 0..1
+      const qx = wx + landOffX + (fbm(wx * 0.00075, wz * 0.00075, seed + 11) - 0.5) * 320;
+      const qz = wz + landOffZ + (fbm(wx * 0.00075 + 7.3, wz * 0.00075 + 2.9, seed + 17) - 0.5) * 320;
+      const macroRoll = fbm(qx * 0.0009, qz * 0.0009, seed + 23); // 0..1
+      const midRoll = fbm(wx * 0.0024, wz * 0.0024, seed + 29); // 0..1
       // Gentle continental rise inland from the eastern coast
       const inlandRise = smoothstep(0, 2200, distToShore) * 14;
       let h = 10 + macroRoll * 22 + midRoll * 8 + inlandRise;
@@ -296,8 +296,8 @@ export function generateTerrainV2(
       if (distToShore <= 0) continue;
 
       // Strong domain warp on coordinates so ridge envelopes & peaks are jagged, NEVER round!
-      const warpX = wx + (fbm(wx * 0.0014, wz * 0.0014, seed + 41, 2) - 0.5) * 320;
-      const warpZ = wz + (fbm(wx * 0.0014 + 19.1, wz * 0.0014 + 7.7, seed + 43, 2) - 0.5) * 320;
+      const warpX = wx + (fbm(wx * 0.0014, wz * 0.0014, seed + 41) - 0.5) * 320;
+      const warpZ = wz + (fbm(wx * 0.0014 + 19.1, wz * 0.0014 + 7.7, seed + 43) - 0.5) * 320;
 
       let bestMountain = 0;
       let bestFoothill = 0;
@@ -1007,10 +1007,10 @@ export function generateTerrainV2(
       }
       if (inClearing) continue;
 
-      const qx = wx + fOffX + (fbm(wx * 0.0016, wz * 0.0016, seed + 241, 2) - 0.5) * 340;
-      const qz = wz + fOffZ + (fbm(wx * 0.0016 + 13.7, wz * 0.0016 + 4.3, seed + 251, 2) - 0.5) * 340;
-      const macro = fbm(qx * 0.00085, qz * 0.00085, seed + 257, 2);
-      const detail = fbm(wx * 0.0038, wz * 0.0038, seed + 263, 2);
+      const qx = wx + fOffX + (fbm(wx * 0.0016, wz * 0.0016, seed + 241) - 0.5) * 340;
+      const qz = wz + fOffZ + (fbm(wx * 0.0016 + 13.7, wz * 0.0016 + 4.3, seed + 251) - 0.5) * 340;
+      const macro = fbm(qx * 0.00085, qz * 0.00085, seed + 257);
+      const detail = fbm(wx * 0.0038, wz * 0.0038, seed + 263);
       const dens = macro * 0.7 + detail * 0.3;
       forestDensity[idx] = dens;
 
