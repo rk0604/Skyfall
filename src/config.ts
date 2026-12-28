@@ -663,6 +663,17 @@ export const CONFIG = {
     interceptShake: 2.2,
     cityHitShake: 12.5,
   },
+
+  /** Milestone 9 performance & stress-baseline parameters (9A-9G). */
+  milestone9: {
+    aiDecisionHz: 10,
+    spatialGridCells: 16,
+    stressEnemyJets: 12,
+    stressFriendlyJets: 8,
+    stressShips: 3,
+    stressMaxMissiles: 40,
+    stressSpawnRateMult: 3.0,
+  },
 } as const;
 
 export type GameConfig = typeof CONFIG;

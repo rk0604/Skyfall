@@ -11,6 +11,7 @@ import { MissileView } from './render/missileView';
 import { PerfOverlay } from './render/perfOverlay';
 import { RoadView } from './render/roadView';
 import { buildScene } from './render/scene';
+import { Stress9View } from './render/stress9View';
 import { buildTerrainChunksAsync } from './render/terrainMesh';
 import { UnitIconView } from './render/unitIcons';
 import { UnitView } from './render/unitView';
@@ -34,6 +35,7 @@ import {
   snapRoadPoint,
   type RoadEvaluation,
 } from './sim/roads';
+import { Stress9Scenario } from './sim/stress9';
 import { generateTerrain, pickTerrainRay } from './sim/terrain';
 import {
   ammoRemainingByVariant,
@@ -146,6 +148,8 @@ async function bootstrap(): Promise<void> {
   const interceptorView = new InterceptorView();
   const roadView = new RoadView(terrain);
   const facilitiesView = new FacilitiesView();
+  const stress9Sim = new Stress9Scenario(terrain);
+  const stress9View = new Stress9View();
   const cityEffects = new CityEffectsView();
   const blobShadows = new BlobShadowView();
   scene.add(
@@ -155,6 +159,7 @@ async function bootstrap(): Promise<void> {
     interceptorView.group,
     roadView.group,
     facilitiesView.group,
+    stress9View.group,
     cityEffects.group,
     blobShadows.mesh,
   );
@@ -1064,6 +1069,10 @@ async function bootstrap(): Promise<void> {
     overlay: perfOverlay,
     beginWave: () => beginWave(true),
     fullRestart,
+    setStress9Active: (active) => {
+      stress9Sim.active = active;
+      stress9View.sync(stress9Sim);
+    },
     syncViews: () => {
       const camDist = rig.getDistance();
       builtScene.terrainChunks.updateLod(rig.camera.position);
@@ -1816,6 +1825,7 @@ async function bootstrap(): Promise<void> {
       accumulator += dtReal * scale;
       while (accumulator >= fixedDt) {
         stepWorld(world, fixedDt);
+        if (stress9Sim.active) stress9Sim.step(world, fixedDt);
         accumulator -= fixedDt;
         if (world.phase !== 'wave') break;
       }
@@ -1883,6 +1893,7 @@ async function bootstrap(): Promise<void> {
     unitIconView.sync(world, rig.camera, camDist, selectedUnitId);
     roadView.sync(world, lastAlpha);
     facilitiesView.sync(world, lastAlpha, dtReal, rig.camera, camDist);
+    stress9View.sync(stress9Sim);
     missileView.sync(world, lastAlpha, rig.camera, camDist, hoveredMissileId);
     interceptorView.sync(world, lastAlpha);
     blobShadows.sync(world, lastAlpha, camDist);

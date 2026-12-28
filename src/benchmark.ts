@@ -82,6 +82,7 @@ export interface BenchmarkHooks {
   beginWave: () => void;
   fullRestart: () => void;
   syncViews: () => void;
+  setStress9Active?: (active: boolean) => void;
 }
 
 interface TierAccumulator {
@@ -146,7 +147,8 @@ export class BenchmarkRunner {
   start(label = 'bench', onComplete?: (res: BenchmarkResult) => void): void {
     const { world, overlay, fullRestart, beginWave } = this.hooks;
     this.label = label;
-    this.lockZoomOut = label === 'zoomout' || label === 'zoomed-out';
+    const isStress9 = label === 'stress9';
+    this.lockZoomOut = label === 'zoomout' || label === 'zoomed-out' || isStress9;
     this.onComplete = onComplete;
     this.active = true;
     this.elapsedReal = 0;
@@ -200,6 +202,14 @@ export class BenchmarkRunner {
     ]);
 
     fullRestart();
+    this.hooks.setStress9Active?.(isStress9);
+    if (isStress9) {
+      world.waveMissileCount = CONFIG.milestone9.stressMaxMissiles;
+      world.waveSpawnRateMult = CONFIG.milestone9.stressSpawnRateMult;
+    } else {
+      world.waveMissileCount = CONFIG.missiles.count;
+      world.waveSpawnRateMult = 1.0;
+    }
     // Fixed deterministic tri-biome layout scaled to active theatre ($3,200 budget):
     placeUnitSafe(world, 'radar', 306 * s, 686 * s, 'search'); // West Mountain overlook ($220)
     placeUnitSafe(world, 'radar', 562 * s, 518 * s, 'mobile'); // Central Jungle clearing ($120)
@@ -366,6 +376,9 @@ export class BenchmarkRunner {
     }
 
     const waveOutcome = world.phase;
+    this.hooks.setStress9Active?.(false);
+    world.waveMissileCount = CONFIG.missiles.count;
+    world.waveSpawnRateMult = 1.0;
     const resetMemoryCheck = this.runResetMemoryCheck(10);
 
     const gl = renderer.getContext();
