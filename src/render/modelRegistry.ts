@@ -314,18 +314,26 @@ export function getThreatGeometry(modelId: string): THREE.BufferGeometry {
       return b.build();
     }
     if (modelId === 'threat-hypersonic') {
-      // Wide flat wedge / delta hypersonic glide vehicle
-      b.box(0, 0, 0.0, 1.0, 0.32, 2.1, 0x1e293b);
-      b.box(0, 0, 1.25, 0.62, 0.26, 0.65, 0x334155);
-      b.box(0, 0, 1.72, 0.3, 0.2, 0.42, 0xf43f5e);
-      // Swept delta chine wings with hot leading edges
-      b.box(-0.75, 0, -0.35, 0.75, 0.16, 1.3, 0x475569);
-      b.box(0.75, 0, -0.35, 0.75, 0.16, 1.3, 0x475569);
-      b.box(-1.15, 0, -0.65, 0.3, 0.14, 0.7, 0xf43f5e);
-      b.box(1.15, 0, -0.65, 0.3, 0.14, 0.7, 0xf43f5e);
-      b.box(-0.4, 0.32, -0.95, 0.12, 0.45, 0.5, 0xf43f5e);
-      b.box(0.4, 0.32, -0.95, 0.12, 0.45, 0.5, 0xf43f5e);
-      b.box(0, 0, -1.25, 0.45, 0.24, 0.3, 0xff9f1c);
+      // 8C: Avangard-inspired hypersonic boost-glide wedge (stepped triangular lifting body,
+      // dark carbon-carbon heat shield, white-hot nose, incandescent plasma leading edges).
+      // Stepped wedge core tapering sharply from aft base (-Z) to glowing nose (+Z)
+      b.box(0, 0, -0.75, 1.55, 0.28, 0.95, 0x0f172a);
+      b.box(0, 0.02, 0.05, 1.12, 0.26, 0.85, 0x1e293b);
+      b.box(0, 0.02, 0.78, 0.72, 0.22, 0.72, 0x334155);
+      b.box(0, 0.01, 1.38, 0.38, 0.18, 0.56, 0xf97316);
+      b.box(0, 0.0, 1.82, 0.18, 0.14, 0.42, 0xfef08a); // white-hot ceramic nose tip
+      // Faceted dorsal lifting ridge spine
+      b.box(0, 0.22, -0.25, 0.44, 0.18, 1.65, 0x334155);
+      b.box(0, 0.2, 0.75, 0.26, 0.14, 0.75, 0x475569);
+      // Incandescent swept leading-edge plasma chevrons
+      b.box(-0.92, -0.02, -0.68, 0.46, 0.14, 0.95, 0x38bdf8);
+      b.box(0.92, -0.02, -0.68, 0.46, 0.14, 0.95, 0x38bdf8);
+      b.box(-0.66, -0.02, 0.12, 0.34, 0.13, 0.78, 0x7dd3fc);
+      b.box(0.66, -0.02, 0.12, 0.34, 0.13, 0.78, 0x7dd3fc);
+      // Canted twin dorsal tail strakes + glowing plasma wake base
+      b.box(-0.56, 0.26, -1.02, 0.12, 0.38, 0.52, 0xf43f5e);
+      b.box(0.56, 0.26, -1.02, 0.12, 0.38, 0.52, 0xf43f5e);
+      b.box(0, 0, -1.32, 0.72, 0.24, 0.32, 0xe0f2fe);
       return b.build();
     }
     if (modelId === 'threat-evasive') {

@@ -16,6 +16,7 @@ interface MissileSlot {
   readonly lockRingMat: THREE.LineBasicMaterial;
   readonly dodgePips: THREE.Mesh[];
   currentModelId: string;
+  isPlasmaTrail: boolean;
 }
 
 const M = CONFIG.missiles;
@@ -46,15 +47,20 @@ function createLockRingGeometry(closedLoop: boolean): THREE.BufferGeometry {
   return new THREE.BufferGeometry().setFromPoints(pts);
 }
 
-function createSharedTrailColors(): THREE.BufferAttribute {
+function createSharedTrailColors(headHex = 0xffb703, midHex = 0xe5e5e5, tailHex = 0xe5e5e5): THREE.BufferAttribute {
   const count = M.trailPoints;
   const trailColors = new Float32Array(count * 3);
-  const head = new THREE.Color(0xffb703);
-  const tail = new THREE.Color(0xe5e5e5);
+  const head = new THREE.Color(headHex);
+  const mid = new THREE.Color(midHex);
+  const tail = new THREE.Color(tailHex);
   const tmp = new THREE.Color();
   for (let i = 0; i < count; i++) {
     const t = i / (count - 1);
-    tmp.copy(head).lerp(tail, Math.min(1, t * 1.4));
+    if (t < 0.35) {
+      tmp.copy(head).lerp(mid, t / 0.35);
+    } else {
+      tmp.copy(mid).lerp(tail, Math.min(1, (t - 0.35) / 0.65));
+    }
     trailColors[i * 3] = tmp.r;
     trailColors[i * 3 + 1] = tmp.g;
     trailColors[i * 3 + 2] = tmp.b;
@@ -76,6 +82,9 @@ export class MissileView {
   private readonly dodgePipGeom: THREE.BufferGeometry;
   private readonly dodgePipMat: THREE.MeshBasicMaterial;
   private readonly trailMat: THREE.LineBasicMaterial;
+  private readonly plasmaTrailMat: THREE.LineBasicMaterial;
+  private readonly defaultTrailColors: THREE.BufferAttribute;
+  private readonly plasmaTrailColors: THREE.BufferAttribute;
   private readonly lookTarget = new THREE.Vector3();
   private readonly proj = new THREE.Vector3();
   private readonly camRight = new THREE.Vector3();
@@ -96,11 +105,17 @@ export class MissileView {
       color: 0xfacc15,
       depthTest: false,
     });
-    const sharedColors = createSharedTrailColors();
+    this.defaultTrailColors = createSharedTrailColors(0xffb703, 0xe5e5e5, 0xcbd5e1);
+    this.plasmaTrailColors = createSharedTrailColors(0xffffff, 0x38bdf8, 0xf43f5e);
     this.trailMat = new THREE.LineBasicMaterial({
       vertexColors: true,
       transparent: true,
       opacity: 0.78,
+    });
+    this.plasmaTrailMat = new THREE.LineBasicMaterial({
+      vertexColors: true,
+      transparent: true,
+      opacity: 0.98,
     });
 
     const defaultGeom = getThreatGeometry('threat-cruise');
@@ -116,7 +131,7 @@ export class MissileView {
       const trailPositions = new Float32Array(M.trailPoints * 3);
       const trailGeom = new THREE.BufferGeometry();
       trailGeom.setAttribute('position', new THREE.BufferAttribute(trailPositions, 3));
-      trailGeom.setAttribute('color', sharedColors);
+      trailGeom.setAttribute('color', this.defaultTrailColors);
       const trail = new THREE.Line(trailGeom, this.trailMat);
       trail.frustumCulled = false;
       trail.visible = false;
@@ -169,6 +184,7 @@ export class MissileView {
         lockRingMat,
         dodgePips,
         currentModelId: 'threat-cruise',
+        isPlasmaTrail: false,
       });
     }
   }
@@ -256,6 +272,15 @@ export class MissileView {
       slot.mesh.geometry = getThreatGeometry(m.def.modelId);
       slot.currentModelId = m.def.modelId;
     }
+    const wantPlasma = m.def.isHypersonic;
+    if (slot.isPlasmaTrail !== wantPlasma) {
+      slot.isPlasmaTrail = wantPlasma;
+      slot.trail.geometry.setAttribute(
+        'color',
+        wantPlasma ? this.plasmaTrailColors : this.defaultTrailColors,
+      );
+      slot.trail.material = wantPlasma ? this.plasmaTrailMat : this.trailMat;
+    }
     slot.mesh.scale.setScalar(m.def.modelScale);
 
     const x = m.prevPos.x + (m.pos.x - m.prevPos.x) * alpha;
@@ -272,16 +297,21 @@ export class MissileView {
 
     slot.reticle.position.set(x, y, z);
     slot.reticle.quaternion.copy(camera.quaternion);
+    const hyperBoost = m.def.isHypersonic ? 1.22 + Math.sin(world.time * 14) * 0.12 : 1.0;
     slot.reticle.scale.setScalar(
-      zoomScale * (hovered ? 1.45 : m.revealedDecoy ? 0.85 : 1.0),
+      zoomScale * hyperBoost * (hovered ? 1.45 : m.revealedDecoy ? 0.85 : 1.0),
     );
     const baseHex = m.revealedDecoy
       ? 0x9ca3af
-      : locking
-        ? 0xfbbf24
-        : m.def.maxDodges > 0
-          ? 0xf97316
-          : 0xff4d4f;
+      : m.def.isHypersonic
+        ? Math.sin(world.time * 12) > 0
+          ? 0x38bdf8
+          : 0xf43f5e
+        : locking
+          ? 0xfbbf24
+          : m.def.maxDodges > 0
+            ? 0xf97316
+            : 0xff4d4f;
     slot.reticleMat.color.setHex(hovered ? (locking ? 0xfde047 : 0xffe066) : baseHex);
     slot.reticleMat.opacity = hovered ? 1.0 : m.revealedDecoy ? 0.55 : locking ? 0.72 : 0.92;
 
@@ -351,6 +381,7 @@ export class MissileView {
     this.dodgePipGeom.dispose();
     this.dodgePipMat.dispose();
     this.trailMat.dispose();
+    this.plasmaTrailMat.dispose();
     for (const slot of this.pool) {
       slot.trail.geometry.dispose();
       slot.reticleMat.dispose();

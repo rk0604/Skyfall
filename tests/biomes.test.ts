@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { CONFIG } from '../src/config';
 import { computeCoverageMask } from '../src/sim/coverage';
 import { hasLineOfSight } from '../src/sim/los';
-import { BIOME, biomeAt, generateTerrain, heightAt, losHeightAt } from '../src/sim/terrain';
+import { BIOME, biomeAt, coastlineX, generateTerrain, heightAt, losHeightAt } from '../src/sim/terrain';
 import { vec3 } from '../src/sim/vec3';
 import { canPlaceUnit, createWorld, placeUnit, startWave, stepWorld } from '../src/sim/world';
 
@@ -91,8 +91,9 @@ describe('unified 4000x4000 m tri-biome landscape (Mountains, Jungle, Beach)', (
     const w = createWorld(t);
     const s = t.width / 1000;
 
-    // Place a Search radar on the coastal bluff overlooking the eastern ocean.
-    const radar = placeUnit(w, 'radar', 674 * s, 686 * s, 'search')!;
+    // Place a Search radar on the northern coastal beach overlooking the eastern ocean sea-skimmer lanes.
+    const beachX = coastlineX(380 * s) - 24 * s;
+    const radar = placeUnit(w, 'radar', beachX, 380 * s, 'search')!;
     expect(radar).not.toBeNull();
 
     // Coverage mask at low flight altitude (< seaClutterMaxAlt) marks open sea cells as 128.

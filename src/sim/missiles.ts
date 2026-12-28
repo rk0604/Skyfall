@@ -174,7 +174,7 @@ function buildWaypointsForTerrain(terrain?: Terrain): [number, number][][] {
   ];
 }
 
-/** 12-threat wave mix spanning all 5 threat types across Mountains, Jungle, and Beach/Sea. */
+/** 12-threat wave mix spanning all 5 threat types (hypersonic kept rare: 1 per base wave, 8C). */
 const WAVE_THREAT_MIX: ThreatVariantId[] = [
   'cruise',
   'ballistic',
@@ -186,7 +186,7 @@ const WAVE_THREAT_MIX: ThreatVariantId[] = [
   'ballistic',
   'cruise',
   'decoy',
-  'hypersonic',
+  'cruise',
   'evasive',
 ];
 
@@ -428,9 +428,17 @@ export function createWave(
       ];
     };
 
+  let hypersonicCount = 0;
   for (let i = 0; i < count; i++) {
     const routeIndex = routeOrder[i % routeOrder.length];
-    const threatId = threatOrder[i];
+    let threatId = threatOrder[i];
+    if (threatId === 'hypersonic') {
+      if (hypersonicCount >= CONFIG.missiles.maxHypersonicPerWave) {
+        threatId = 'cruise';
+      } else {
+        hypersonicCount++;
+      }
+    }
     const def = getThreatDef(threatId);
     const phaseOffset = rand() * Math.PI * 2;
 
@@ -441,9 +449,9 @@ export function createWave(
     let targetPos: Vec3 | undefined;
     let overrideTargetY: number | undefined;
 
-    // Keep the majority of warheads (6-7+) aimed at the city while routing 1 each at the
-    // power plant, runway, airport building, friendly aircraft, and an intact bridge (when built).
-    if (!def.isDecoy && i >= 2) {
+    // Keep the majority of warheads (6-7+) aimed at the city (and keep hypersonic gliders on
+    // high-speed city-strike glide corridors) while routing 1 each at facilities & bridges.
+    if (!def.isDecoy && !def.isHypersonic && i >= 2) {
       if (!assignedPower && facilityTargets.powerPlantPos && (threatId === 'cruise' || threatId === 'hypersonic')) {
         assignedPower = true;
         targetKind = 'power-plant';

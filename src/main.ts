@@ -624,6 +624,59 @@ async function bootstrap(): Promise<void> {
   const oddsProj = new THREE.Vector3();
   let seenMissCount = 0;
 
+  // 8C: Hypersonic glider plasma-edge warning flash, banner & synthesized Web Audio chirp.
+  const hypersonicFlashEl = document.createElement('div');
+  hypersonicFlashEl.className = 'hypersonic-flash';
+  document.body.appendChild(hypersonicFlashEl);
+
+  const hypersonicBannerEl = document.createElement('div');
+  hypersonicBannerEl.className = 'hypersonic-banner';
+  hypersonicBannerEl.textContent = '⚠ HYPERSONIC GLIDER DETECTED — HIGH SPEED INBOUND';
+  document.body.appendChild(hypersonicBannerEl);
+
+  let hypersonicAlertTimer = 0;
+  const alertedHypersonicIds = new Set<number>();
+  let alertAudioCtx: AudioContext | null = null;
+
+  function playHypersonicWarningChirp(): void {
+    try {
+      const AudioCtor =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (!AudioCtor) return;
+      if (!alertAudioCtx) alertAudioCtx = new AudioCtor();
+      if (alertAudioCtx.state === 'suspended') void alertAudioCtx.resume();
+      const now = alertAudioCtx.currentTime;
+      for (let i = 0; i < 2; i++) {
+        const osc = alertAudioCtx.createOscillator();
+        const gain = alertAudioCtx.createGain();
+        osc.type = 'sawtooth';
+        const t0 = now + i * 0.16;
+        osc.frequency.setValueAtTime(880, t0);
+        osc.frequency.exponentialRampToValueAtTime(1320, t0 + 0.11);
+        gain.gain.setValueAtTime(0.06, t0);
+        gain.gain.exponentialRampToValueAtTime(0.001, t0 + 0.13);
+        osc.connect(gain);
+        gain.connect(alertAudioCtx.destination);
+        osc.start(t0);
+        osc.stop(t0 + 0.14);
+      }
+    } catch {
+      // Audio playback is optional and may be blocked before user gesture.
+    }
+  }
+
+  function triggerHypersonicAlert(): void {
+    hypersonicFlashEl.classList.add('visible');
+    hypersonicBannerEl.classList.add('visible');
+    playHypersonicWarningChirp();
+    window.clearTimeout(hypersonicAlertTimer);
+    hypersonicAlertTimer = window.setTimeout(() => {
+      hypersonicFlashEl.classList.remove('visible');
+      hypersonicBannerEl.classList.remove('visible');
+    }, 2600);
+  }
+
   const outcomeEl = document.createElement('div');
   outcomeEl.className = 'outcome-overlay';
   outcomeEl.innerHTML = `
@@ -1520,6 +1573,20 @@ async function bootstrap(): Promise<void> {
       }
     } else if (world.interceptorsMissed < seenMissCount) {
       seenMissCount = world.interceptorsMissed;
+    }
+
+    // 8C: Trigger warning flash + chirp the first time each hypersonic glider is detected on radar.
+    if (world.phase === 'wave') {
+      for (const m of world.missiles) {
+        if (m.def.isHypersonic && m.status === 'flying' && m.tracked && !alertedHypersonicIds.has(m.id)) {
+          alertedHypersonicIds.add(m.id);
+          if (!benchRunner.active) {
+            triggerHypersonicAlert();
+          }
+        }
+      }
+    } else if (alertedHypersonicIds.size > 0) {
+      alertedHypersonicIds.clear();
     }
   }
 

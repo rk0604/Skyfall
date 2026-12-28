@@ -35,6 +35,8 @@ export interface ThreatDef {
   readonly hitRadius: number;
   readonly damage: number;
   readonly isDecoy: boolean;
+  /** True for Avangard-inspired hypersonic boost-glide threats (bright plasma trail + warning alert, 8C). */
+  readonly isHypersonic: boolean;
   readonly revealTrackTime: number;
   /** Number of evasive sideways jinks (0 for non-evasive threats). */
   readonly maxDodges: number;
