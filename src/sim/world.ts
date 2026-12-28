@@ -18,7 +18,7 @@ import {
   type RadarVariantId,
 } from './catalog';
 import { segmentHitsTerrain, sweptSphereHit } from './collision';
-import { hasRadarDetection } from './los';
+import { hasLineOfSight, hasRadarDetection } from './los';
 import {
   createWave,
   sampleRoute,
@@ -41,14 +41,17 @@ import {
 import {
   buildWaterNavGrid,
   canCarrierOperate,
+  canShipDetectTarget,
   createCarrierAirWing,
   createNavalShip,
   findWaterPath,
   pickFriendlyShipSpawn,
+  selectNavalTarget,
   spawnEnemyFleet,
   stepNavalFleet,
   type CarrierAircraft,
   type FriendlyNavalMissile,
+  type NavalAaMissile,
   type NavalShell,
   type NavalShip,
   type ShipClassId,
@@ -259,6 +262,7 @@ export interface SimWorld {
   carrierAircraft: CarrierAircraft[];
   navalShells: NavalShell[];
   friendlyNavalMissiles: FriendlyNavalMissile[];
+  navalAaMissiles: NavalAaMissile[];
   nextNavalShipId: number;
   nextCarrierAirId: number;
   nextNavalProjId: number;
@@ -330,6 +334,7 @@ export function createWorld(terrain: Terrain): SimWorld {
     carrierAircraft: [],
     navalShells: [],
     friendlyNavalMissiles: [],
+    navalAaMissiles: [],
     nextNavalShipId: 1,
     nextCarrierAirId: 1,
     nextNavalProjId: 1,
@@ -754,6 +759,33 @@ export function commandShipMove(
   return { ok: true };
 }
 
+/**
+ * 10D: Manually assign an enemy ship as the priority target for a selected friendly warship.
+ * Strictly blocks friendly-fire targeting (friendly ships & undetected enemies cannot be targeted).
+ */
+export function commandShipTarget(
+  world: SimWorld,
+  shipId: number,
+  targetShipId: number,
+): { ok: boolean; reason?: string } {
+  const ship = world.navalShips.find(
+    (s) => s.id === shipId && s.side === 'friendly' && s.status === 'active',
+  );
+  if (!ship) return { ok: false, reason: 'Friendly ship not found' };
+
+  const target = world.navalShips.find((s) => s.id === targetShipId && s.status === 'active');
+  if (!target) return { ok: false, reason: 'Target ship not active' };
+  if (target.side === 'friendly') {
+    return { ok: false, reason: 'IFF FRIENDLY — cannot target friendly warship' };
+  }
+  if (!target.detectedByFriendly) {
+    return { ok: false, reason: 'Target not detected on radar or visual sensors' };
+  }
+
+  ship.manualTargetShipId = target.id;
+  return { ok: true };
+}
+
 /** 10A: Apply damage to a friendly or enemy warship; begins sinking animation at 0 HP. */
 export function damageNavalShip(
   world: SimWorld,
@@ -856,8 +888,9 @@ export function spawnEnemyNavalCruiseMissile(
 }
 
 /**
- * 10B: Step destroyer gun turrets, ballistic shells, Large Destroyer 4-cruise-missile VLS,
- * and friendly Large Destroyer rearming at the Coastal Port.
+ * 10B/10D: Step naval LOS detection, 4-tier target priority, destroyer gun turrets,
+ * ballistic shells, Large Destroyer 4-cruise-missile VLS, Large Destroyer AA SAMs
+ * against hostile carrier aircraft (Rafales / Su-57s), and Coastal Port rearming.
  */
 function stepNavalWeapons(world: SimWorld, dt: number): void {
   const N = CONFIG.naval;
@@ -865,8 +898,39 @@ function stepNavalWeapons(world: SimWorld, dt: number): void {
   const portCenterX = CONFIG.port.quayX + 60;
   const portCenterZ = CONFIG.port.z;
   const portWorking = workingCraneCount(world.port) > 0;
+  const eyeY = CONFIG.terrain.seaLevel + N.shipEyeHeight;
 
-  // 1. Ship weapon AI (10 Hz) + turret tracking + port rearming
+  // 0. 10D Shared LOS detection pass: friendly ships, ground radars & AWACS detect enemy ships
+  const friendlyDetectedIds = new Set<number>();
+  for (let i = 0; i < ships.length; i++) {
+    const sh = ships[i];
+    if (sh.status !== 'active') continue;
+    if (sh.side === 'friendly') {
+      sh.detectedByFriendly = true;
+      continue;
+    }
+    let detected = false;
+    // Check friendly warships (radar / visual range + shared hasLineOfSight)
+    for (let j = 0; j < ships.length; j++) {
+      const f = ships[j];
+      if (f.status !== 'active' || f.side !== 'friendly') continue;
+      if (canShipDetectTarget(world.terrain, f, sh.pos)) {
+        detected = true;
+        break;
+      }
+    }
+    // Check friendly ground radars & airborne AWACS
+    if (!detected) {
+      const shEye = vec3(sh.pos.x, eyeY, sh.pos.z);
+      if (evaluateRadarTracking(world, shEye).tracked) {
+        detected = true;
+      }
+    }
+    sh.detectedByFriendly = detected;
+    if (detected) friendlyDetectedIds.add(sh.id);
+  }
+
+  // 1. Ship weapon AI (4-tier priority) + turret tracking + port rearming + Large DD AA SAMs
   for (let i = 0; i < ships.length; i++) {
     const s = ships[i];
     if (s.status !== 'active') continue;
@@ -886,23 +950,63 @@ function stepNavalWeapons(world: SimWorld, dt: number): void {
       }
     }
 
-    if (spec.gunRange <= 0 && s.maxCruiseMissiles <= 0) continue;
+    // Clear stale manual target if sunk/inactive
+    if (s.manualTargetShipId !== null) {
+      const mt = ships.find((o) => o.id === s.manualTargetShipId && o.status === 'active');
+      if (!mt || mt.side === s.side) s.manualTargetShipId = null;
+    }
 
-    // Pick nearest active opposing warship within max weapon range (strictly opposing side!)
-    let target: NavalShip | null = null;
-    const maxWeaponRange = Math.max(spec.gunRange, s.cruiseMissiles > 0 ? N.cruiseMissileRange : 0);
-    let bestDistSq = maxWeaponRange * maxWeaponRange;
-    for (let j = 0; j < ships.length; j++) {
-      const o = ships[j];
-      if (o.status !== 'active' || o.side === s.side) continue;
-      const dx = o.pos.x - s.pos.x;
-      const dz = o.pos.z - s.pos.z;
-      const dSq = dx * dx + dz * dz;
-      if (dSq < bestDistSq) {
-        bestDistSq = dSq;
-        target = o;
+    // Large Destroyer Surface-to-Air VLS: engage hostile carrier aircraft (Rafales / Su-57s)!
+    s.currentTargetAirId = null;
+    if (s.shipClass === 'large' && s.aaCooldown <= 0) {
+      const aaRangeSq = N.largeAaRange * N.largeAaRange;
+      const shipEye = vec3(s.pos.x, eyeY, s.pos.z);
+      let bestAir: CarrierAircraft | null = null;
+      let bestAirDistSq = aaRangeSq;
+      for (let a = 0; a < world.carrierAircraft.length; a++) {
+        const ac = world.carrierAircraft[a];
+        // Strictly opposing side only (never friendly or civilian aircraft!)
+        if (ac.side === s.side) continue;
+        if (
+          ac.phase !== 'launching' &&
+          ac.phase !== 'sortie' &&
+          ac.phase !== 'rtb' &&
+          ac.phase !== 'landing'
+        ) {
+          continue;
+        }
+        const dSq = (ac.pos.x - s.pos.x) ** 2 + (ac.pos.z - s.pos.z) ** 2;
+        if (dSq < bestAirDistSq && hasLineOfSight(world.terrain, shipEye, ac.pos, N.largeAaRange)) {
+          bestAirDistSq = dSq;
+          bestAir = ac;
+        }
+      }
+      if (bestAir) {
+        s.aaCooldown = N.largeAaCooldownSec;
+        s.vlsOpenTimer = Math.max(s.vlsOpenTimer, 1.8);
+        s.currentTargetAirId = bestAir.id;
+        const startPos = vec3(s.pos.x, CONFIG.terrain.seaLevel + 24, s.pos.z);
+        const dir = normalizeVec3(subVec3(bestAir.pos, startPos));
+        world.navalAaMissiles.push({
+          id: world.nextNavalProjId++,
+          side: s.side,
+          sourceShipId: s.id,
+          targetAirId: bestAir.id,
+          active: true,
+          pos: cloneVec3(startPos),
+          prevPos: cloneVec3(startPos),
+          dir,
+          speed: N.largeAaSpeed,
+          age: 0,
+          maxAge: 6.5,
+        });
       }
     }
+
+    if (spec.gunRange <= 0 && s.maxCruiseMissiles <= 0) continue;
+
+    // 10D Strict 4-tier target priority (manual > defending carrier > self-defense > nearest)
+    const target = selectNavalTarget(s, ships, world.terrain, friendlyDetectedIds);
     s.currentTargetShipId = target ? target.id : null;
 
     if (target) {
@@ -914,7 +1018,7 @@ function stepNavalWeapons(world: SimWorld, dt: number): void {
       const targetDeg = Math.max(-135, Math.min(135, (rel * 180) / Math.PI));
       s.turretYawDeg += (targetDeg - s.turretYawDeg) * Math.min(1, dt * 6);
 
-      const dist = Math.sqrt(bestDistSq);
+      const dist = Math.hypot(target.pos.x - s.pos.x, target.pos.z - s.pos.z);
 
       // Fire ballistic gun shell if within gun range
       if (spec.gunRange > 0 && dist <= spec.gunRange && s.gunCooldown <= 0) {
@@ -1060,6 +1164,64 @@ function stepNavalWeapons(world: SimWorld, dt: number): void {
   }
   if (world.friendlyNavalMissiles.length > 32) {
     world.friendlyNavalMissiles = world.friendlyNavalMissiles.filter((m) => m.active);
+  }
+
+  // 4. Step Large Destroyer AA missiles targeting hostile carrier aircraft (Rafales / Su-57s)
+  for (let i = 0; i < world.navalAaMissiles.length; i++) {
+    const aa = world.navalAaMissiles[i];
+    if (!aa.active) continue;
+    aa.age += dt;
+    if (aa.age >= aa.maxAge) {
+      aa.active = false;
+      continue;
+    }
+    aa.prevPos.x = aa.pos.x;
+    aa.prevPos.y = aa.pos.y;
+    aa.prevPos.z = aa.pos.z;
+
+    const targetAir = world.carrierAircraft.find(
+      (a) =>
+        a.id === aa.targetAirId &&
+        a.side !== aa.side &&
+        a.phase !== 'destroyed' &&
+        a.phase !== 'diverted' &&
+        a.phase !== 'hangered' &&
+        a.phase !== 'rearming',
+    );
+    if (targetAir) {
+      const desired = normalizeVec3(subVec3(targetAir.pos, aa.pos));
+      aa.dir = normalizeVec3(
+        vec3(
+          aa.dir.x + (desired.x - aa.dir.x) * Math.min(1, dt * 7),
+          aa.dir.y + (desired.y - aa.dir.y) * Math.min(1, dt * 7),
+          aa.dir.z + (desired.z - aa.dir.z) * Math.min(1, dt * 7),
+        ),
+      );
+    }
+    aa.pos.x += aa.dir.x * aa.speed * dt;
+    aa.pos.y += aa.dir.y * aa.speed * dt;
+    aa.pos.z += aa.dir.z * aa.speed * dt;
+
+    if (targetAir) {
+      const res = sweptSphereHit(aa.prevPos, aa.pos, targetAir.prevPos, targetAir.pos, 26);
+      if (res.hit) {
+        aa.active = false;
+        if (world.rng() < N.largeAaHitChance) {
+          targetAir.hp = Math.max(0, targetAir.hp - 1);
+          if (targetAir.hp <= 0) {
+            targetAir.phase = 'destroyed';
+            pushExplosion(world, targetAir.pos, 'intercept');
+          } else {
+            pushExplosion(world, targetAir.pos, 'dud');
+          }
+        } else {
+          pushExplosion(world, res.point, 'dud');
+        }
+      }
+    }
+  }
+  if (world.navalAaMissiles.length > 32) {
+    world.navalAaMissiles = world.navalAaMissiles.filter((m) => m.active);
   }
 }
 
@@ -1614,8 +1776,11 @@ export function startWave(world: SimWorld, opts: StartWaveOptions = {}): boolean
     fs.rearmTimer = 0;
     fs.vlsOpenTimer = 0;
     fs.gunCooldown = 0;
+    fs.aaCooldown = 0;
+    fs.detectedByFriendly = true;
     fs.manualTargetShipId = null;
     fs.currentTargetShipId = null;
+    fs.currentTargetAirId = null;
     fs.attackedByShipId = null;
     fs.attackedTimer = 0;
   }
@@ -1633,6 +1798,7 @@ export function startWave(world: SimWorld, opts: StartWaveOptions = {}): boolean
   }
   world.navalShells = [];
   world.friendlyNavalMissiles = [];
+  world.navalAaMissiles = [];
   world.friendlyShipsLost = 0;
   world.enemyShipsSunk = 0;
 

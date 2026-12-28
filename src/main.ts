@@ -54,6 +54,7 @@ import {
   commandAirUnitRtb,
   commandAirUnitTarget,
   commandShipMove,
+  commandShipTarget,
   createWorld,
   estimateHitChanceForMissile,
   fireInterceptor,
@@ -492,7 +493,7 @@ async function bootstrap(): Promise<void> {
 
       if (world.phase !== 'wave') return;
 
-      // 10A: Clicking a friendly warship selects it to move over water.
+      // 10A/10D: Click friendly warship to select, or click detected enemy warship to set manual target!
       const pickedShip = navalView.pickShip(
         clientX,
         clientY,
@@ -501,13 +502,29 @@ async function bootstrap(): Promise<void> {
         world,
         lastAlpha,
       );
-      if (pickedShip && pickedShip.side === 'friendly') {
-        selectedShipId = pickedShip.id;
-        selectedAirUnitId = null;
-        selectedUnitId = null;
-        showToast(`Selected ${pickedShip.callsign} — click sea to move`, true);
-        updateUI();
-        return;
+      if (pickedShip) {
+        if (pickedShip.side === 'friendly') {
+          selectedShipId = pickedShip.id;
+          selectedAirUnitId = null;
+          selectedUnitId = null;
+          showToast(
+            `Selected ${pickedShip.callsign} — click sea to move or enemy ship to target`,
+            true,
+          );
+          updateUI();
+          return;
+        }
+        if (pickedShip.side === 'enemy' && selectedShipId !== null) {
+          const res = commandShipTarget(world, selectedShipId, pickedShip.id);
+          if (res.ok) {
+            const selShip = world.navalShips.find((s) => s.id === selectedShipId);
+            showToast(`${selShip?.callsign ?? 'Ship'} targeting ${pickedShip.callsign}!`, true);
+          } else if (res.reason) {
+            showToast(res.reason);
+          }
+          updateUI();
+          return;
+        }
       }
 
       // 9E: Clicking a player Rafale or AWACS selects it for patrol/target/POV orders.
@@ -1719,6 +1736,71 @@ async function bootstrap(): Promise<void> {
 
     const unit =
       selectedUnitId !== null ? world.units.find((u) => u.id === selectedUnitId) : undefined;
+    if (!unit && selectedShipId !== null && world.phase !== 'won' && world.phase !== 'lost') {
+      const ship = world.navalShips.find(
+        (s) => s.id === selectedShipId && s.status !== 'sunk',
+      );
+      if (ship) {
+        const spec = CONFIG.naval.ships[ship.shipClass];
+        const tgtShip =
+          ship.currentTargetShipId !== null
+            ? world.navalShips.find((o) => o.id === ship.currentTargetShipId)
+            : undefined;
+        const tgtLabel = tgtShip
+          ? `${ship.manualTargetShipId === tgtShip.id ? 'MANUAL ' : ''}${tgtShip.callsign}`
+          : 'None';
+        let wingHtml = '';
+        let wingKey = '';
+        if (ship.shipClass === 'carrier') {
+          const wing = world.carrierAircraft.filter((a) => a.carrierId === ship.id);
+          wingKey = wing
+            .map((a) => `${a.phase}:${a.ammo}:${Math.round(a.fuelSec)}`)
+            .join(',');
+          const opsOff = ship.hp <= spec.damagedOpsThreshold;
+          wingHtml = `<div class="inspector-row"><span>Flight Deck</span><span style="color:${opsOff ? '#f87171' : '#4ade80'}">${opsOff ? 'DAMAGED (NO OPS)' : 'OPERATIONAL'}</span></div>`;
+          for (const a of wing) {
+            const pTag =
+              a.phase === 'hangered'
+                ? 'RDY'
+                : a.phase === 'launching'
+                  ? 'LNCH'
+                  : a.phase === 'sortie'
+                    ? 'FLY'
+                    : a.phase === 'rtb'
+                      ? 'RTB'
+                      : a.phase === 'landing'
+                        ? 'LAND'
+                        : a.phase === 'rearming'
+                          ? `ARM ${Math.ceil(a.rearmTimer)}s`
+                          : a.phase === 'diverted'
+                            ? 'DIVERTED'
+                            : 'LOST';
+            wingHtml += `<div class="inspector-row"><span>${a.callsign}</span><span>${pTag} · ${a.ammo}/${a.maxAmmo}M</span></div>`;
+          }
+        }
+        const shipKey = `sh:${ship.id}:${ship.hp}:${ship.cruiseMissiles}:${Math.round(ship.rearmTimer)}:${tgtLabel}:${wingKey}`;
+        if (shipKey === prevInspectorKey) return;
+        prevInspectorKey = shipKey;
+        inspectorEl.classList.remove('interactive');
+        inspectorEl.innerHTML = `
+          <div class="inspector-title radar-title">${ship.callsign} · ${spec.name}</div>
+          <div class="inspector-row"><span>Hull Integrity</span><span>${ship.hp} / ${ship.maxHp}</span></div>
+          <div class="inspector-row"><span>Radar / Visual</span><span>${spec.radarRange} m / ${spec.visualRange} m</span></div>
+          ${spec.gunRange > 0 ? `<div class="inspector-row"><span>Naval Guns</span><span>${spec.gunRange} m</span></div>` : ''}
+          ${
+            ship.maxCruiseMissiles > 0
+              ? `<div class="inspector-row"><span>Cruise Missiles</span><span>${ship.cruiseMissiles}/${ship.maxCruiseMissiles}${ship.rearmTimer > 0.1 ? ' (Rearming)' : ''}</span></div>
+                 <div class="inspector-row"><span>AA SAM Defence</span><span>${CONFIG.naval.largeAaRange} m (Anti-Jet)</span></div>`
+              : ''
+          }
+          <div class="inspector-row"><span>Target</span><span>${tgtLabel}</span></div>
+          ${wingHtml}
+          <div class="inspector-foot">Click sea to move · Click enemy ship to target</div>
+        `;
+        inspectorEl.classList.add('visible');
+        return;
+      }
+    }
     if (!unit || world.phase === 'won' || world.phase === 'lost') {
       if (prevInspectorKey !== '') {
         prevInspectorKey = '';
@@ -2061,9 +2143,11 @@ async function bootstrap(): Promise<void> {
               ? 'NO OPS'
               : s.rearmTimer > 0.1
                 ? 'RARM'
-                : s.wpIndex < s.waypoints.length
-                  ? 'MOVE'
-                  : 'HOLD';
+                : s.currentTargetShipId !== null
+                  ? 'TGT'
+                  : s.wpIndex < s.waypoints.length
+                    ? 'MOVE'
+                    : 'HOLD';
         return {
           id: s.id,
           label: s.callsign,

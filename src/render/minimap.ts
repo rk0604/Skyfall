@@ -268,9 +268,10 @@ export class MinimapView {
       }
     }
 
-    // 10A/10C Friendly & Enemy Naval Warships + Carrier Aircraft on minimap
+    // 10A/10C/10D Friendly & Detected Enemy Naval Warships + Carrier Aircraft on minimap
     for (const ns of world.navalShips) {
       if (ns.status === 'sunk') continue;
+      if (ns.side === 'enemy' && !ns.detectedByFriendly && world.phase === 'wave') continue;
       const nx = ns.pos.x * sx;
       const nz = ns.pos.z * sz;
       const szPx = ns.shipClass === 'carrier' ? 5 : 3.5;

@@ -1,4 +1,5 @@
 import { CONFIG } from '../config';
+import { hasLineOfSight } from './los';
 import { BIOME, biomeAt, type Terrain } from './terrain';
 import { cloneVec3, vec3, type Vec3 } from './vec3';
 
@@ -40,8 +41,11 @@ export interface NavalShip {
   cruiseCooldown: number;
   rearmTimer: number;
   gunCooldown: number;
+  aaCooldown: number;
+  detectedByFriendly: boolean;
   manualTargetShipId: number | null;
   currentTargetShipId: number | null;
+  currentTargetAirId: number | null;
   attackedByShipId: number | null;
   attackedTimer: number;
   aiAccum: number;
@@ -153,6 +157,150 @@ export interface FriendlyNavalMissile {
   speed: number;
   age: number;
   maxAge: number;
+}
+
+/** 10D Large Destroyer surface-to-air missile targeting hostile carrier aircraft (Rafales / Su-57s). */
+export interface NavalAaMissile {
+  readonly id: number;
+  readonly side: ShipSide;
+  readonly sourceShipId: number;
+  readonly targetAirId: number;
+  active: boolean;
+  pos: Vec3;
+  prevPos: Vec3;
+  dir: Vec3;
+  speed: number;
+  age: number;
+  maxAge: number;
+}
+
+/**
+ * 10D: Auto-detect an opposing target via ship radar OR visual range using the shared
+ * `hasLineOfSight()` function (coastal sea cliffs & headlands block naval sensors).
+ */
+export function canShipDetectTarget(
+  terrain: Terrain,
+  observer: NavalShip,
+  targetPos: Vec3,
+): boolean {
+  if (observer.status !== 'active') return false;
+  const spec = CONFIG.naval.ships[observer.shipClass];
+  const maxDetectRange = Math.max(spec.radarRange, spec.visualRange);
+  const eyeY = CONFIG.terrain.seaLevel + CONFIG.naval.shipEyeHeight;
+  const from = vec3(observer.pos.x, eyeY, observer.pos.z);
+  const to = vec3(targetPos.x, Math.max(eyeY, targetPos.y), targetPos.z);
+  return hasLineOfSight(terrain, from, to, maxDetectRange);
+}
+
+/**
+ * 10D: Strict 4-tier naval target priority (with strict friendly-fire protection):
+ * 1. Manual player target (`manualTargetShipId`)
+ * 2. Enemy ship attacking a nearby friendly carrier (within `carrierProtectRadius`)
+ * 3. Enemy ship attacking this ship (`attackedByShipId` or targeting this ship)
+ * 4. Nearest detected opposing ship
+ *
+ * Friendly ships can NEVER select friendly or civilian vessels.
+ */
+export function selectNavalTarget(
+  ship: NavalShip,
+  allShips: readonly NavalShip[],
+  terrain: Terrain,
+  friendlyDetectedIds?: ReadonlySet<number>,
+): NavalShip | null {
+  if (ship.status !== 'active') return null;
+  const spec = CONFIG.naval.ships[ship.shipClass];
+  const maxWeaponRange = Math.max(
+    spec.gunRange,
+    ship.cruiseMissiles > 0 ? CONFIG.naval.cruiseMissileRange : 0,
+  );
+  if (maxWeaponRange <= 0) return null;
+  const maxRangeSq = maxWeaponRange * maxWeaponRange;
+
+  const isValidEnemy = (cand: NavalShip | undefined): cand is NavalShip => {
+    if (!cand || cand.status !== 'active') return false;
+    // Strict friendly-fire guard: never target same side!
+    if (cand.side === ship.side) return false;
+    const dx = cand.pos.x - ship.pos.x;
+    const dz = cand.pos.z - ship.pos.z;
+    if (dx * dx + dz * dz > maxRangeSq) return false;
+    if (ship.side === 'friendly') {
+      if (friendlyDetectedIds) return friendlyDetectedIds.has(cand.id);
+      return cand.detectedByFriendly || canShipDetectTarget(terrain, ship, cand.pos);
+    }
+    return canShipDetectTarget(terrain, ship, cand.pos);
+  };
+
+  // Tier 1: Manual player target
+  if (ship.manualTargetShipId !== null) {
+    const manual = allShips.find((o) => o.id === ship.manualTargetShipId);
+    if (isValidEnemy(manual)) return manual;
+  }
+
+  // Collect all valid detected enemies in weapon range
+  const candidates: NavalShip[] = [];
+  for (let i = 0; i < allShips.length; i++) {
+    const o = allShips[i];
+    if (isValidEnemy(o)) candidates.push(o);
+  }
+  if (candidates.length === 0) return null;
+
+  const distSqTo = (o: NavalShip): number =>
+    (o.pos.x - ship.pos.x) ** 2 + (o.pos.z - ship.pos.z) ** 2;
+
+  // Tier 2: Enemy attacking a nearby friendly carrier (for friendly warships)
+  if (ship.side === 'friendly') {
+    const protectSq = CONFIG.naval.carrierProtectRadius ** 2;
+    const nearbyCarriers: NavalShip[] = [];
+    for (let i = 0; i < allShips.length; i++) {
+      const c = allShips[i];
+      if (c.status === 'active' && c.side === 'friendly' && c.shipClass === 'carrier') {
+        if (distSqTo(c) <= protectSq) nearbyCarriers.push(c);
+      }
+    }
+    if (nearbyCarriers.length > 0) {
+      let bestCarrierThreat: NavalShip | null = null;
+      let bestD = Infinity;
+      for (const cand of candidates) {
+        const attackingCarrier = nearbyCarriers.some(
+          (cv) => cv.attackedByShipId === cand.id || cand.currentTargetShipId === cv.id,
+        );
+        if (attackingCarrier) {
+          const d = distSqTo(cand);
+          if (d < bestD) {
+            bestD = d;
+            bestCarrierThreat = cand;
+          }
+        }
+      }
+      if (bestCarrierThreat) return bestCarrierThreat;
+    }
+  }
+
+  // Tier 3: Enemy currently attacking this ship
+  let bestSelfThreat: NavalShip | null = null;
+  let bestSelfD = Infinity;
+  for (const cand of candidates) {
+    if (ship.attackedByShipId === cand.id || cand.currentTargetShipId === ship.id) {
+      const d = distSqTo(cand);
+      if (d < bestSelfD) {
+        bestSelfD = d;
+        bestSelfThreat = cand;
+      }
+    }
+  }
+  if (bestSelfThreat) return bestSelfThreat;
+
+  // Tier 4: Nearest detected enemy
+  let nearest = candidates[0];
+  let bestD = distSqTo(nearest);
+  for (let i = 1; i < candidates.length; i++) {
+    const d = distSqTo(candidates[i]);
+    if (d < bestD) {
+      bestD = d;
+      nearest = candidates[i];
+    }
+  }
+  return nearest;
 }
 
 /** Coarse water-only navigation grid covering [0, seaMaxX] x [0, terrain.depth]. */
@@ -472,8 +620,11 @@ export function createNavalShip(
     cruiseCooldown: 1.5,
     rearmTimer: 0,
     gunCooldown: 0,
+    aaCooldown: 0,
+    detectedByFriendly: side === 'friendly',
     manualTargetShipId: null,
     currentTargetShipId: null,
+    currentTargetAirId: null,
     attackedByShipId: null,
     attackedTimer: 0,
     aiAccum: 0,
@@ -595,6 +746,7 @@ export function stepNavalFleet(ships: NavalShip[], nav: WaterNavGrid, dt: number
     const spec = CONFIG.naval.ships[s.shipClass];
     s.radarAngleDeg = (s.radarAngleDeg + dt * 65) % 360;
     if (s.gunCooldown > 0) s.gunCooldown = Math.max(0, s.gunCooldown - dt);
+    if (s.aaCooldown > 0) s.aaCooldown = Math.max(0, s.aaCooldown - dt);
     if (s.cruiseCooldown > 0) s.cruiseCooldown = Math.max(0, s.cruiseCooldown - dt);
     if (s.vlsOpenTimer > 0) s.vlsOpenTimer = Math.max(0, s.vlsOpenTimer - dt);
     if (s.attackedTimer > 0) {

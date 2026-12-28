@@ -38,8 +38,9 @@ interface CarrierAirSlot {
 
 const MAX_SMOKE_PUFFS = 60;
 const MAX_HP_BAR_BOXES = 44; // 2 boxes (bg + fill) x up to 22 ships
-const MAX_PROJECTILES = 96; // pooled visible gun shells + friendly anti-ship cruise missiles
+const MAX_PROJECTILES = 96; // pooled visible gun shells + cruise missiles + Large DD AA SAMs
 const MAX_LINE_VERTS = 256;
+const MAX_TARGET_LINE_VERTS = 64;
 
 /**
  * 10A Naval Fleet Renderer:
@@ -64,6 +65,9 @@ export class NavalView {
   private readonly smokeMesh: THREE.InstancedMesh;
   private readonly pathLines: THREE.LineSegments;
   private readonly pathPosAttr: THREE.BufferAttribute;
+  private readonly targetLines: THREE.LineSegments;
+  private readonly targetPosAttr: THREE.BufferAttribute;
+  private readonly targetColAttr: THREE.BufferAttribute;
   private readonly selectRing: THREE.LineLoop;
 
   private readonly dummy = new THREE.Object3D();
@@ -107,6 +111,20 @@ export class NavalView {
     );
     this.pathLines.frustumCulled = false;
 
+    const tgtPosBuf = new Float32Array(MAX_TARGET_LINE_VERTS * 3);
+    const tgtColBuf = new Float32Array(MAX_TARGET_LINE_VERTS * 3);
+    this.targetPosAttr = new THREE.BufferAttribute(tgtPosBuf, 3);
+    this.targetColAttr = new THREE.BufferAttribute(tgtColBuf, 3);
+    const tgtGeom = new THREE.BufferGeometry();
+    tgtGeom.setAttribute('position', this.targetPosAttr);
+    tgtGeom.setAttribute('color', this.targetColAttr);
+    tgtGeom.setDrawRange(0, 0);
+    this.targetLines = new THREE.LineSegments(
+      tgtGeom,
+      new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.8 }),
+    );
+    this.targetLines.frustumCulled = false;
+
     const ringPts: THREE.Vector3[] = [];
     for (let i = 0; i < 36; i++) {
       const a = (i / 36) * Math.PI * 2;
@@ -119,7 +137,14 @@ export class NavalView {
     this.selectRing.visible = false;
     this.selectRing.frustumCulled = false;
 
-    this.group.add(this.barMesh, this.projMesh, this.smokeMesh, this.pathLines, this.selectRing);
+    this.group.add(
+      this.barMesh,
+      this.projMesh,
+      this.smokeMesh,
+      this.pathLines,
+      this.targetLines,
+      this.selectRing,
+    );
 
     // 10C: Pool 4 carrier Rafales + 4 enemy carrier Su-57s using existing full + low LOD models
     const cap = CONFIG.naval.ships.carrier.aircraftCapacity;
@@ -256,6 +281,8 @@ export class NavalView {
     for (let i = 0; i < world.navalShips.length; i++) {
       const s = world.navalShips[i];
       if (s.status === 'sunk') continue;
+      // 10D: Hide enemy ships until detected via ship radar/visual LOS, land radar, or AWACS
+      if (s.side === 'enemy' && !s.detectedByFriendly && world.phase === 'wave') continue;
       seen.add(s.id);
       if (s.id === selectedShipId) selectedShip = s;
 
@@ -422,10 +449,76 @@ export class NavalView {
       this.projMesh.setColorAt(projIdx, this.col);
       projIdx++;
     }
+    for (let i = 0; i < world.navalAaMissiles.length && projIdx < MAX_PROJECTILES; i++) {
+      const aa = world.navalAaMissiles[i];
+      if (!aa.active) continue;
+      const px = aa.prevPos.x + (aa.pos.x - aa.prevPos.x) * alpha;
+      const py = aa.prevPos.y + (aa.pos.y - aa.prevPos.y) * alpha;
+      const pz = aa.prevPos.z + (aa.pos.z - aa.prevPos.z) * alpha;
+      const yaw = Math.atan2(aa.dir.x, aa.dir.z);
+      this.dummy.position.set(px, py, pz);
+      this.dummy.rotation.set(0, yaw, 0);
+      this.dummy.scale.set(2.8, 2.8, 14.0);
+      this.dummy.updateMatrix();
+      this.projMesh.setMatrixAt(projIdx, this.dummy.matrix);
+      this.col.setHex(aa.side === 'friendly' ? 0x67e8f9 : 0xf43f5e);
+      this.projMesh.setColorAt(projIdx, this.col);
+      projIdx++;
+    }
     this.projMesh.count = projIdx;
     this.projMesh.visible = projIdx > 0;
     this.projMesh.instanceMatrix.needsUpdate = true;
     if (this.projMesh.instanceColor) this.projMesh.instanceColor.needsUpdate = true;
+
+    // 10D: Batched naval target lines (1 draw call: gold=manual, cyan=auto, crimson=enemy targeting friendly carrier)
+    let tgtVerts = 0;
+    const tgtPosArr = this.targetPosAttr.array as Float32Array;
+    const tgtColArr = this.targetColAttr.array as Float32Array;
+    const lyTgt = CONFIG.terrain.seaLevel + 18;
+    for (let i = 0; i < world.navalShips.length && tgtVerts + 2 <= MAX_TARGET_LINE_VERTS; i++) {
+      const s = world.navalShips[i];
+      if (s.status !== 'active' || s.currentTargetShipId === null) continue;
+      if (s.side === 'enemy' && !s.detectedByFriendly) continue;
+      const tgt = world.navalShips.find(
+        (o) => o.id === s.currentTargetShipId && o.status === 'active',
+      );
+      if (!tgt) continue;
+      if (tgt.side === 'enemy' && !tgt.detectedByFriendly) continue;
+      // Show all friendly target lines, plus crimson warning lines when enemies target a friendly carrier
+      const isFriendlyLine = s.side === 'friendly';
+      const isCarrierThreat = s.side === 'enemy' && tgt.side === 'friendly' && tgt.shipClass === 'carrier';
+      if (!isFriendlyLine && !isCarrierThreat) continue;
+
+      const sx = s.prevPos.x + (s.pos.x - s.prevPos.x) * alpha;
+      const sz = s.prevPos.z + (s.pos.z - s.prevPos.z) * alpha;
+      const tx = tgt.prevPos.x + (tgt.pos.x - tgt.prevPos.x) * alpha;
+      const tz = tgt.prevPos.z + (tgt.pos.z - tgt.prevPos.z) * alpha;
+
+      tgtPosArr[tgtVerts * 3] = sx;
+      tgtPosArr[tgtVerts * 3 + 1] = lyTgt;
+      tgtPosArr[tgtVerts * 3 + 2] = sz;
+      tgtPosArr[(tgtVerts + 1) * 3] = tx;
+      tgtPosArr[(tgtVerts + 1) * 3 + 1] = lyTgt;
+      tgtPosArr[(tgtVerts + 1) * 3 + 2] = tz;
+
+      if (isCarrierThreat) {
+        this.col.setHex(0xef4444);
+      } else if (s.manualTargetShipId === tgt.id) {
+        this.col.setHex(0xfacc15);
+      } else {
+        this.col.setHex(0x38bdf8);
+      }
+      for (let v = 0; v < 2; v++) {
+        tgtColArr[(tgtVerts + v) * 3] = this.col.r;
+        tgtColArr[(tgtVerts + v) * 3 + 1] = this.col.g;
+        tgtColArr[(tgtVerts + v) * 3 + 2] = this.col.b;
+      }
+      tgtVerts += 2;
+    }
+    this.targetPosAttr.needsUpdate = true;
+    this.targetColAttr.needsUpdate = true;
+    this.targetLines.geometry.setDrawRange(0, tgtVerts);
+    this.targetLines.visible = tgtVerts > 0;
 
     // 10C: Sync embarked carrier Rafales & enemy Su-57s with distance LOD
     let rafIdx = 0;
@@ -493,6 +586,7 @@ export class NavalView {
 
     for (const s of world.navalShips) {
       if (s.status !== 'active') continue;
+      if (s.side === 'enemy' && !s.detectedByFriendly && world.phase === 'wave') continue;
       const x = s.prevPos.x + (s.pos.x - s.prevPos.x) * alpha;
       const y = s.pos.y + 18;
       const z = s.prevPos.z + (s.pos.z - s.prevPos.z) * alpha;
@@ -515,6 +609,8 @@ export class NavalView {
     this.smokeMat.dispose();
     this.pathLines.geometry.dispose();
     (this.pathLines.material as THREE.Material).dispose();
+    this.targetLines.geometry.dispose();
+    (this.targetLines.material as THREE.Material).dispose();
     this.selectRing.geometry.dispose();
     (this.selectRing.material as THREE.Material).dispose();
   }
