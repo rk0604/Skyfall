@@ -268,7 +268,7 @@ export class MinimapView {
       }
     }
 
-    // 10A Friendly & Enemy Naval Warships on minimap
+    // 10A/10C Friendly & Enemy Naval Warships + Carrier Aircraft on minimap
     for (const ns of world.navalShips) {
       if (ns.status === 'sunk') continue;
       const nx = ns.pos.x * sx;
@@ -276,6 +276,13 @@ export class MinimapView {
       const szPx = ns.shipClass === 'carrier' ? 5 : 3.5;
       ctx.fillStyle = ns.side === 'friendly' ? '#38bdf8' : '#ef4444';
       ctx.fillRect(nx - szPx * 0.5, nz - szPx * 0.5, szPx, szPx);
+    }
+    for (const ca of world.carrierAircraft) {
+      if (ca.phase === 'hangered' || ca.phase === 'rearming' || ca.phase === 'destroyed') continue;
+      ctx.fillStyle = ca.side === 'friendly' ? '#4ade80' : '#fb7185';
+      ctx.beginPath();
+      ctx.arc(ca.pos.x * sx, ca.pos.z * sz, 2.2, 0, Math.PI * 2);
+      ctx.fill();
     }
 
     // Placed radars & launchers (destroyed units shown as red X)

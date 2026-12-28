@@ -2037,25 +2037,44 @@ async function bootstrap(): Promise<void> {
       });
     }
 
-    // 10A/10B Friendly Naval Fleet Roster (HP + Large DD cruise missile load & port rearm status)
+    // 10A/10B/10C Friendly Naval Fleet Roster (HP + Large DD missiles + Carrier aircraft status)
     const shipRows = world.navalShips
       .filter((s) => s.side === 'friendly' && s.status !== 'sunk')
       .map((s) => {
-        const mslTag = s.maxCruiseMissiles > 0 ? ` · ${s.cruiseMissiles}/${s.maxCruiseMissiles}M` : '';
+        let extraTag = '';
+        if (s.maxCruiseMissiles > 0) {
+          extraTag = ` · ${s.cruiseMissiles}/${s.maxCruiseMissiles}M`;
+        } else if (s.shipClass === 'carrier') {
+          const wing = world.carrierAircraft.filter((a) => a.carrierId === s.id);
+          const alive = wing.filter((a) => a.phase !== 'destroyed').length;
+          const airborne = wing.filter(
+            (a) => a.phase === 'launching' || a.phase === 'sortie' || a.phase === 'rtb' || a.phase === 'landing',
+          ).length;
+          extraTag = wing.length > 0 ? ` · ${airborne}/${alive}A` : ' · 4A';
+        }
+        const carrierOpsOff =
+          s.shipClass === 'carrier' && s.hp <= CONFIG.naval.ships.carrier.damagedOpsThreshold;
         const badge =
           s.status === 'sinking'
             ? 'SINK'
-            : s.rearmTimer > 0.1
-              ? 'RARM'
-              : s.wpIndex < s.waypoints.length
-                ? 'MOVE'
-                : 'HOLD';
+            : carrierOpsOff
+              ? 'NO OPS'
+              : s.rearmTimer > 0.1
+                ? 'RARM'
+                : s.wpIndex < s.waypoints.length
+                  ? 'MOVE'
+                  : 'HOLD';
         return {
           id: s.id,
           label: s.callsign,
-          hp: `${s.hp}/${s.maxHp}${mslTag}`,
+          hp: `${s.hp}/${s.maxHp}${extraTag}`,
           badge,
-          cls: s.status === 'sinking' ? 'crit' : s.rearmTimer > 0.1 || s.hp < s.maxHp ? 'reload' : 'good',
+          cls:
+            s.status === 'sinking' || carrierOpsOff
+              ? 'crit'
+              : s.rearmTimer > 0.1 || s.hp < s.maxHp
+                ? 'reload'
+                : 'good',
           selected: s.id === selectedShipId,
         };
       });

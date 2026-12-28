@@ -62,6 +62,84 @@ export interface NavalShell {
   maxAge: number;
 }
 
+export type CarrierAirPhase =
+  | 'hangered'
+  | 'launching'
+  | 'sortie'
+  | 'rtb'
+  | 'landing'
+  | 'rearming'
+  | 'diverted'
+  | 'destroyed';
+
+/** 10C Aircraft embarked on a Friendly (Rafale) or Enemy (Su-57) Aircraft Carrier. */
+export interface CarrierAircraft {
+  readonly id: number;
+  readonly carrierId: number;
+  readonly side: ShipSide;
+  readonly kind: 'rafale' | 'su57';
+  readonly callsign: string;
+  phase: CarrierAirPhase;
+  pos: Vec3;
+  prevPos: Vec3;
+  dir: Vec3;
+  speed: number;
+  bankRad: number;
+  hp: number;
+  readonly maxHp: number;
+  ammo: number;
+  readonly maxAmmo: number;
+  fuelSec: number;
+  readonly maxFuelSec: number;
+  launchProgress: number;
+  rearmTimer: number;
+  fireCooldown: number;
+  divertedToAirport: boolean;
+  orbitAngle: number;
+  aiAccum: number;
+}
+
+export function canCarrierOperate(carrier: NavalShip | undefined): boolean {
+  if (!carrier || carrier.shipClass !== 'carrier' || carrier.status !== 'active') return false;
+  return carrier.hp > CONFIG.naval.ships.carrier.damagedOpsThreshold;
+}
+
+export function createCarrierAirWing(carrier: NavalShip, startId: number): CarrierAircraft[] {
+  const cap = CONFIG.naval.ships.carrier.aircraftCapacity;
+  const cfg = CONFIG.naval.carrierAir;
+  const isFriendly = carrier.side === 'friendly';
+  const kind: 'rafale' | 'su57' = isFriendly ? 'rafale' : 'su57';
+  const out: CarrierAircraft[] = [];
+  for (let i = 0; i < cap; i++) {
+    const id = startId + i;
+    out.push({
+      id,
+      carrierId: carrier.id,
+      side: carrier.side,
+      kind,
+      callsign: isFriendly ? `CV-RAF-${i + 1}` : `SU57-${id}`,
+      phase: 'hangered',
+      pos: cloneVec3(carrier.pos),
+      prevPos: cloneVec3(carrier.pos),
+      dir: vec3(Math.sin(carrier.headingRad), 0, Math.cos(carrier.headingRad)),
+      speed: 0,
+      bankRad: 0,
+      hp: isFriendly ? cfg.rafaleMaxHp : cfg.su57MaxHp,
+      maxHp: isFriendly ? cfg.rafaleMaxHp : cfg.su57MaxHp,
+      ammo: cfg.maxAmmo,
+      maxAmmo: cfg.maxAmmo,
+      fuelSec: cfg.maxFuelSec,
+      maxFuelSec: cfg.maxFuelSec,
+      launchProgress: 0,
+      rearmTimer: 0,
+      fireCooldown: 0,
+      divertedToAirport: false,
+      orbitAngle: i * (Math.PI * 0.5),
+      aiAccum: 0,
+    });
+  }
+  return out;
+}
 /** Friendly Large Destroyer anti-ship cruise missile (10B). */
 export interface FriendlyNavalMissile {
   readonly id: number;
@@ -528,6 +606,65 @@ export function stepNavalFleet(ships: NavalShip[], nav: WaterNavGrid, dt: number
     const dmgFrac = 1 - s.hp / Math.max(1, s.maxHp);
     const targetList = dmgFrac > 0.45 ? (dmgFrac - 0.45) * 0.22 : 0;
     s.listAngleRad += (targetList - s.listAngleRad) * Math.min(1, dt * 3);
+
+    // 10 Hz tactical maneuvering AI for enemy warships (prevents stray/idle destroyers!)
+    if (s.side === 'enemy') {
+      s.aiAccum += dt;
+      if (s.aiAccum + 1e-6 >= 0.1) {
+        s.aiAccum -= 0.1;
+        const needsOrder = s.wpIndex >= s.waypoints.length;
+        if (needsOrder) {
+          // Find nearest active friendly warship to engage
+          let nearestFriendly: NavalShip | null = null;
+          let bestDistSq = Infinity;
+          for (let j = 0; j < ships.length; j++) {
+            const o = ships[j];
+            if (o.status !== 'active' || o.side !== 'friendly') continue;
+            const dSq = (o.pos.x - s.pos.x) ** 2 + (o.pos.z - s.pos.z) ** 2;
+            if (dSq < bestDistSq) {
+              bestDistSq = dSq;
+              nearestFriendly = o;
+            }
+          }
+
+          if (s.shipClass === 'carrier') {
+            // Enemy carrier maintains safe offshore standoff patrol in northern/central sea
+            const targetZ = Math.max(550, Math.min(2200, s.pos.z < 1300 ? 1850 : 750));
+            const targetX = Math.max(4650, Math.min(nav.maxX - 320, s.pos.x));
+            const p = findWaterPath(nav, s.pos.x, s.pos.z, targetX, targetZ);
+            if (p && p.length > 0) {
+              s.waypoints = p;
+              s.wpIndex = 0;
+            }
+          } else if (nearestFriendly) {
+            const dist = Math.sqrt(bestDistSq);
+            const desiredRange =
+              s.shipClass === 'large' && s.cruiseMissiles > 0
+                ? 1100
+                : Math.max(380, spec.gunRange * 0.72);
+            if (dist > desiredRange + 90) {
+              // Close to engagement range along a water-only A* path
+              const dx = s.pos.x - nearestFriendly.pos.x;
+              const dz = s.pos.z - nearestFriendly.pos.z;
+              const gx = nearestFriendly.pos.x + (dx / Math.max(1, dist)) * desiredRange;
+              const gz = nearestFriendly.pos.z + (dz / Math.max(1, dist)) * desiredRange;
+              const p = findWaterPath(nav, s.pos.x, s.pos.z, gx, gz);
+              if (p && p.length > 0) {
+                s.waypoints = p;
+                s.wpIndex = 0;
+              }
+            }
+          } else {
+            // No friendly ships -> press toward coastal port / offshore strike line
+            const p = findWaterPath(nav, s.pos.x, s.pos.z, 3850, 2650);
+            if (p && p.length > 0) {
+              s.waypoints = p;
+              s.wpIndex = 0;
+            }
+          }
+        }
+      }
+    }
 
     // 1. Desired velocity toward current waypoint
     let desiredX = 0;

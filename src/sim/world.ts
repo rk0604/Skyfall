@@ -40,11 +40,14 @@ import {
 } from './facilities';
 import {
   buildWaterNavGrid,
+  canCarrierOperate,
+  createCarrierAirWing,
   createNavalShip,
   findWaterPath,
   pickFriendlyShipSpawn,
   spawnEnemyFleet,
   stepNavalFleet,
+  type CarrierAircraft,
   type FriendlyNavalMissile,
   type NavalShell,
   type NavalShip,
@@ -253,9 +256,11 @@ export interface SimWorld {
   /** 10A-10D Naval Warfare (water A* nav grid, friendly & enemy fleets, pooled shells & cruise missiles). */
   waterNav: WaterNavGrid;
   navalShips: NavalShip[];
+  carrierAircraft: CarrierAircraft[];
   navalShells: NavalShell[];
   friendlyNavalMissiles: FriendlyNavalMissile[];
   nextNavalShipId: number;
+  nextCarrierAirId: number;
   nextNavalProjId: number;
   enemyFleetConfig: Record<ShipClassId, number>;
   friendlyShipsLost: number;
@@ -322,9 +327,11 @@ export function createWorld(terrain: Terrain): SimWorld {
     airUnitsLost: 0,
     waterNav,
     navalShips: [],
+    carrierAircraft: [],
     navalShells: [],
     friendlyNavalMissiles: [],
     nextNavalShipId: 1,
+    nextCarrierAirId: 1,
     nextNavalProjId: 1,
     enemyFleetConfig: { ...CONFIG.naval.defaultEnemyCounts },
     friendlyShipsLost: 0,
@@ -1056,6 +1063,254 @@ function stepNavalWeapons(world: SimWorld, dt: number): void {
   }
 }
 
+/**
+ * 10C: Step all embarked carrier aircraft (4 Rafales per friendly carrier, 4 Su-57s per enemy carrier):
+ * - Ski-jump deck launch (staggered, requires undamaged operational carrier)
+ * - Fixed fuel & ammo sortie attacking opposing ships / aircraft / missiles
+ * - RTB -> deck recovery landing -> refuel & rearm -> ready for next sortie
+ * - If carrier is sunk or badly damaged (hp <= damagedOpsThreshold), launch/recovery stops
+ *   and airborne friendly Rafales automatically divert to the friendly airport if runway is intact!
+ */
+function stepCarrierAirWings(world: SimWorld, dt: number): void {
+  const cfg = CONFIG.naval.carrierAir;
+  const A = CONFIG.airport;
+
+  // Track staggered deck launch cooldown per carrier (reuse carrier.gunCooldown as deck launch timer!)
+  for (const sh of world.navalShips) {
+    if (sh.shipClass !== 'carrier') continue;
+    if (!canCarrierOperate(sh)) continue;
+    if (sh.gunCooldown > 0) continue;
+
+    // Launch one hangered aircraft if none is currently rolling down this carrier's deck
+    const alreadyLaunching = world.carrierAircraft.some(
+      (a) => a.carrierId === sh.id && a.phase === 'launching',
+    );
+    if (alreadyLaunching) continue;
+
+    const ready = world.carrierAircraft.find(
+      (a) => a.carrierId === sh.id && a.phase === 'hangered',
+    );
+    if (ready) {
+      ready.phase = 'launching';
+      ready.launchProgress = 0;
+      ready.divertedToAirport = false;
+      sh.gunCooldown = cfg.launchIntervalSec;
+    }
+  }
+
+  for (let i = 0; i < world.carrierAircraft.length; i++) {
+    const ac = world.carrierAircraft[i];
+    if (ac.phase === 'destroyed' || ac.phase === 'diverted') continue;
+
+    ac.prevPos.x = ac.pos.x;
+    ac.prevPos.y = ac.pos.y;
+    ac.prevPos.z = ac.pos.z;
+    if (ac.fireCooldown > 0) ac.fireCooldown = Math.max(0, ac.fireCooldown - dt);
+
+    const carrier = world.navalShips.find((s) => s.id === ac.carrierId);
+    const carrierOk = canCarrierOperate(carrier);
+    const cruiseSpeed = ac.kind === 'rafale' ? cfg.rafaleSpeed : cfg.su57Speed;
+
+    if (ac.phase === 'hangered') {
+      if (!carrier || carrier.status !== 'active') {
+        ac.phase = 'destroyed';
+        continue;
+      }
+      ac.pos.x = carrier.pos.x;
+      ac.pos.y = carrier.pos.y + 18;
+      ac.pos.z = carrier.pos.z;
+      continue;
+    }
+
+    if (ac.phase === 'rearming') {
+      if (!carrier || carrier.status !== 'active') {
+        ac.phase = 'destroyed';
+        continue;
+      }
+      ac.pos.x = carrier.pos.x;
+      ac.pos.y = carrier.pos.y + 18;
+      ac.pos.z = carrier.pos.z;
+      ac.rearmTimer -= dt;
+      if (ac.rearmTimer <= 0) {
+        ac.ammo = ac.maxAmmo;
+        ac.fuelSec = ac.maxFuelSec;
+        ac.rearmTimer = 0;
+        ac.phase = 'hangered';
+      }
+      continue;
+    }
+
+    if (ac.phase === 'launching') {
+      if (!carrierOk || !carrier) {
+        // Carrier damaged/sunk mid-roll -> abort launch back into hangar (grounded!)
+        ac.phase = carrier && carrier.status === 'active' ? 'hangered' : 'destroyed';
+        ac.launchProgress = 0;
+        continue;
+      }
+      ac.launchProgress = Math.min(1, ac.launchProgress + dt / 1.8);
+      const fwdX = Math.sin(carrier.headingRad);
+      const fwdZ = Math.cos(carrier.headingRad);
+      // Roll along carrier deck from stern (-96m) to bow ski-jump (+150m)
+      const deckAlong = -96 + ac.launchProgress * 246;
+      const rampLift = ac.launchProgress > 0.7 ? (ac.launchProgress - 0.7) / 0.3 : 0;
+      ac.pos.x = carrier.pos.x + fwdX * deckAlong;
+      ac.pos.y = carrier.pos.y + 19 + rampLift * 28;
+      ac.pos.z = carrier.pos.z + fwdZ * deckAlong;
+      ac.dir = normalizeVec3(vec3(fwdX, 0.25 + rampLift * 0.35, fwdZ));
+      ac.speed = 60 + ac.launchProgress * (cruiseSpeed - 60);
+      if (ac.launchProgress >= 1) {
+        ac.phase = 'sortie';
+      }
+      continue;
+    }
+
+    // Airborne fuel consumption
+    ac.fuelSec = Math.max(0, ac.fuelSec - dt);
+
+    // Helper for smooth 3D steering toward a goal point
+    const steerTo = (gx: number, gy: number, gz: number, spd: number): number => {
+      const dx = gx - ac.pos.x;
+      const dy = gy - ac.pos.y;
+      const dz = gz - ac.pos.z;
+      const dist = Math.hypot(dx, dy, dz) || 1;
+      const des = vec3(dx / dist, dy / dist, dz / dist);
+      const curYaw = Math.atan2(ac.dir.x, ac.dir.z);
+      const desYaw = Math.atan2(des.x, des.z);
+      let dYaw = desYaw - curYaw;
+      while (dYaw > Math.PI) dYaw -= Math.PI * 2;
+      while (dYaw < -Math.PI) dYaw += Math.PI * 2;
+      const maxTurn = 1.65 * dt;
+      const nextYaw = curYaw + Math.max(-maxTurn, Math.min(maxTurn, dYaw));
+      const nextY = ac.dir.y + (des.y - ac.dir.y) * Math.min(1, dt * 3.2);
+      const horiz = Math.sqrt(Math.max(0.02, 1 - nextY * nextY));
+      ac.dir = normalizeVec3(vec3(Math.sin(nextYaw) * horiz, nextY, Math.cos(nextYaw) * horiz));
+      ac.bankRad += (Math.max(-0.75, Math.min(0.75, -dYaw * 1.4)) - ac.bankRad) * Math.min(1, dt * 5);
+      ac.speed = spd;
+      ac.pos.x += ac.dir.x * spd * dt;
+      ac.pos.y += ac.dir.y * spd * dt;
+      ac.pos.z += ac.dir.z * spd * dt;
+      return dist;
+    };
+
+    if (ac.phase === 'sortie') {
+      if (ac.ammo <= 0 || ac.fuelSec <= cfg.rtbFuelSec) {
+        ac.phase = 'rtb';
+        continue;
+      }
+
+      // Pick opposing warship (or opposing carrier aircraft) to attack!
+      let targetShip: NavalShip | null = null;
+      let bestDistSq = Infinity;
+      for (const sh of world.navalShips) {
+        if (sh.status !== 'active' || sh.side === ac.side) continue;
+        const dSq = (sh.pos.x - ac.pos.x) ** 2 + (sh.pos.z - ac.pos.z) ** 2;
+        if (dSq < bestDistSq) {
+          bestDistSq = dSq;
+          targetShip = sh;
+        }
+      }
+
+      if (targetShip) {
+        const dist = steerTo(targetShip.pos.x, cfg.cruiseAlt, targetShip.pos.z, cruiseSpeed);
+        if (dist <= cfg.engageRange && ac.fireCooldown <= 0 && ac.ammo > 0) {
+          ac.ammo -= 1;
+          ac.fireCooldown = cfg.fireCooldownSec;
+          if (ac.side === 'friendly') {
+            // Friendly carrier Rafale fires anti-ship missile at enemy warship!
+            const startPos = cloneVec3(ac.pos);
+            const dir = normalizeVec3(subVec3(vec3(targetShip.pos.x, targetShip.pos.y + 14, targetShip.pos.z), startPos));
+            world.friendlyNavalMissiles.push({
+              id: world.nextNavalProjId++,
+              sourceShipId: ac.carrierId,
+              targetShipId: targetShip.id,
+              damage: 1,
+              active: true,
+              pos: startPos,
+              prevPos: cloneVec3(startPos),
+              dir,
+              speed: 320,
+              age: 0,
+              maxAge: 8,
+            });
+          } else {
+            // Enemy carrier Su-57 launches a standoff missile into world.missiles (interceptable by SAMs & Rafales!)
+            spawnEnemyNavalCruiseMissile(
+              world,
+              { ...carrier!, pos: cloneVec3(ac.pos) },
+              targetShip.pos,
+              'naval-ship',
+              targetShip.id,
+            );
+          }
+          if (ac.ammo <= 0) ac.phase = 'rtb';
+        }
+      } else if (ac.side === 'enemy') {
+        // Enemy Su-57 with no friendly ships left strikes the Coastal Port / City then RTBs!
+        const strikePos = vec3(CONFIG.city.x, CONFIG.terrain.cityGroundHeight + 12, CONFIG.city.z);
+        const dist = steerTo(strikePos.x, cfg.cruiseAlt, strikePos.z, cruiseSpeed);
+        if (dist <= cfg.engageRange * 1.4 && ac.fireCooldown <= 0 && ac.ammo > 0) {
+          ac.ammo -= 1;
+          ac.fireCooldown = cfg.fireCooldownSec;
+          spawnEnemyNavalCruiseMissile(world, { ...carrier!, pos: cloneVec3(ac.pos) }, strikePos, 'city');
+          if (ac.ammo <= 0) ac.phase = 'rtb';
+        }
+      } else {
+        // Friendly Rafale orbits around its home carrier on CAP when no enemy ships remain
+        const anchor = carrier && carrier.status === 'active' ? carrier.pos : vec3(A.x, cfg.cruiseAlt, A.z);
+        ac.orbitAngle = (ac.orbitAngle + dt * 0.85) % (Math.PI * 2);
+        steerTo(
+          anchor.x + Math.cos(ac.orbitAngle) * 320,
+          cfg.cruiseAlt,
+          anchor.z + Math.sin(ac.orbitAngle) * 320,
+          cruiseSpeed * 0.85,
+        );
+      }
+      continue;
+    }
+
+    if (ac.phase === 'rtb' || ac.phase === 'landing') {
+      // Check if home carrier can recover; if not, friendly Rafales divert to undamaged friendly Airport!
+      if (carrierOk && carrier) {
+        ac.divertedToAirport = false;
+        const deckGoalX = carrier.pos.x;
+        const deckGoalY = ac.phase === 'landing' ? carrier.pos.y + 20 : carrier.pos.y + 68;
+        const deckGoalZ = carrier.pos.z;
+        const spd = ac.phase === 'landing' ? cruiseSpeed * 0.42 : cruiseSpeed * 0.82;
+        const dist = steerTo(deckGoalX, deckGoalY, deckGoalZ, spd);
+        if (ac.phase === 'rtb' && dist <= 220) {
+          ac.phase = 'landing';
+        } else if (ac.phase === 'landing' && dist <= 78) {
+          ac.phase = 'rearming';
+          ac.rearmTimer = cfg.rearmTimeSec;
+          ac.speed = 0;
+          ac.bankRad = 0;
+        }
+      } else if (ac.side === 'friendly' && !world.airport.runwayDamaged) {
+        // Divert safely to friendly land airport!
+        ac.divertedToAirport = true;
+        const rwX = (A.runwayStartX + A.runwayEndX) * 0.5;
+        const rwY = ac.phase === 'landing' ? A.groundY + 6 : A.groundY + 75;
+        const rwZ = A.runwayZ;
+        const dist = steerTo(rwX, rwY, rwZ, cruiseSpeed * 0.85);
+        if (ac.phase === 'rtb' && dist <= 220) {
+          ac.phase = 'landing';
+        } else if (ac.phase === 'landing' && dist <= 65) {
+          ac.phase = 'diverted';
+          ac.pos = vec3(rwX, A.groundY + 3.2, rwZ);
+          ac.speed = 0;
+          ac.bankRad = 0;
+        }
+      } else {
+        // Nowhere to land (carrier disabled & airport unavailable or enemy jet) -> fuel exhaustion
+        steerTo(ac.pos.x + ac.dir.x * 300, cfg.cruiseAlt, ac.pos.z + ac.dir.z * 300, cruiseSpeed * 0.75);
+        if (ac.fuelSec <= 0) {
+          ac.phase = 'destroyed';
+        }
+      }
+    }
+  }
+}
+
 /** Damage the power plant (slows radar refresh & launcher reload) and deduct score. */
 export function damagePowerPlant(world: SimWorld): void {
   if (world.powerPlant.hp > 0) {
@@ -1367,6 +1622,15 @@ export function startWave(world: SimWorld, opts: StartWaveOptions = {}): boolean
   const enemies = spawnEnemyFleet(world.waterNav, world.enemyFleetConfig, world.nextNavalShipId);
   world.nextNavalShipId += enemies.length;
   world.navalShips = [...friendlies, ...enemies];
+  world.carrierAircraft = [];
+  world.nextCarrierAirId = 1;
+  for (const sh of world.navalShips) {
+    if (sh.shipClass === 'carrier') {
+      const wing = createCarrierAirWing(sh, world.nextCarrierAirId);
+      world.nextCarrierAirId += wing.length;
+      world.carrierAircraft.push(...wing);
+    }
+  }
   world.navalShells = [];
   world.friendlyNavalMissiles = [];
   world.friendlyShipsLost = 0;
@@ -1489,6 +1753,7 @@ export function returnToSetupKeepLayout(world: SimWorld): void {
   }
   world.airUnitsLost = 0;
   world.navalShips = world.navalShips.filter((s) => s.side === 'friendly');
+  world.carrierAircraft = [];
   world.navalShells = [];
   world.friendlyNavalMissiles = [];
   for (const fs of world.navalShips) {
@@ -1557,6 +1822,7 @@ export function resetToSetup(world: SimWorld): void {
   world.airUnitsLost = 0;
   world.waterNav = buildWaterNavGrid(world.terrain);
   world.navalShips = [];
+  world.carrierAircraft = [];
   world.navalShells = [];
   world.friendlyNavalMissiles = [];
   world.nextNavalShipId = 1;
@@ -2546,6 +2812,7 @@ export function stepWorld(world: SimWorld, dt: number): void {
   });
   stepNavalFleet(world.navalShips, world.waterNav, dt);
   stepNavalWeapons(world, dt);
+  stepCarrierAirWings(world, dt);
   stepAirForce(
     {
       airUnits: world.airUnits,
@@ -2770,7 +3037,11 @@ export function stepWorld(world: SimWorld, dt: number): void {
 }
 
 export function isWaveComplete(world: SimWorld): boolean {
-  if (world.missiles.length === 0 && world.navalShips.some((s) => s.side === 'enemy' && s.status === 'active')) {
+  const hasActiveEnemyShip = world.navalShips.some(
+    (s) => s.side === 'enemy' && s.status === 'active',
+  );
+  const hasFriendlyFleet = world.navalShips.some((s) => s.side === 'friendly');
+  if (hasActiveEnemyShip && (hasFriendlyFleet || world.missiles.length === 0)) {
     return false;
   }
   return world.missiles.every((m) => m.status === 'impacted' || m.status === 'destroyed');

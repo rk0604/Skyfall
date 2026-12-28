@@ -315,6 +315,21 @@ export const CONFIG = {
     /** Distance from Coastal Port quay within which a friendly Large DD rearms its 4 cruise missiles. */
     portRearmRadius: 360,
     portRearmTimeSec: 8.0,
+    /** 10C Carrier Air Wing (4 Rafales per friendly carrier, 4 Su-57s per enemy carrier). */
+    carrierAir: {
+      launchIntervalSec: 3.2,
+      rafaleSpeed: 275,
+      su57Speed: 290,
+      cruiseAlt: 185,
+      maxFuelSec: 72,
+      rtbFuelSec: 18,
+      maxAmmo: 4,
+      engageRange: 560,
+      fireCooldownSec: 1.8,
+      rearmTimeSec: 10.0,
+      su57MaxHp: 2,
+      rafaleMaxHp: 1,
+    },
     /** Default enemy fleet composition in Setup (each adjustable 0..maxPerSide). */
     defaultEnemyCounts: {
       small: 2,

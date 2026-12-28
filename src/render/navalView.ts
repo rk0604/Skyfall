@@ -14,6 +14,8 @@ import {
   buildAircraftCarrierModel,
   type CarrierModelRig,
 } from '../models/naval';
+import { buildRafaleLowModel, buildRafaleModel } from '../models/rafale';
+import { buildSu57LowModel, buildSu57Model } from '../models/su57';
 import type { NavalShip, ShipClassId, ShipSide } from '../sim/naval';
 import type { SimWorld } from '../sim/world';
 
@@ -26,6 +28,12 @@ interface ShipVisualInstance {
   readonly lowPivot: THREE.Group;
   readonly destroyerRig?: DestroyerModelRig;
   readonly carrierRig?: CarrierModelRig;
+}
+
+interface CarrierAirSlot {
+  readonly root: THREE.Group;
+  readonly highPivot: THREE.Group;
+  readonly lowPivot: THREE.Group;
 }
 
 const MAX_SMOKE_PUFFS = 60;
@@ -45,6 +53,9 @@ const MAX_LINE_VERTS = 256;
 export class NavalView {
   readonly group = new THREE.Group();
   private readonly instances = new Map<number, ShipVisualInstance>();
+  private readonly carrierRafaleSlots: CarrierAirSlot[] = [];
+  private readonly carrierSu57Slots: CarrierAirSlot[] = [];
+  private readonly lookVec = new THREE.Vector3();
   private readonly unitBox: THREE.BoxGeometry;
   private readonly barMat: THREE.MeshBasicMaterial;
   private readonly barMesh: THREE.InstancedMesh;
@@ -109,6 +120,40 @@ export class NavalView {
     this.selectRing.frustumCulled = false;
 
     this.group.add(this.barMesh, this.projMesh, this.smokeMesh, this.pathLines, this.selectRing);
+
+    // 10C: Pool 4 carrier Rafales + 4 enemy carrier Su-57s using existing full + low LOD models
+    const cap = CONFIG.naval.ships.carrier.aircraftCapacity;
+    for (let i = 0; i < cap; i++) {
+      const rRoot = new THREE.Group();
+      rRoot.visible = false;
+      const rHigh = new THREE.Group();
+      rHigh.rotation.y = Math.PI;
+      rHigh.scale.setScalar(2.6);
+      rHigh.add(buildRafaleModel(false).root);
+      const rLow = new THREE.Group();
+      rLow.rotation.y = Math.PI;
+      rLow.scale.setScalar(2.6);
+      rLow.add(buildRafaleLowModel(false).root);
+      rLow.visible = false;
+      rRoot.add(rHigh, rLow);
+      this.group.add(rRoot);
+      this.carrierRafaleSlots.push({ root: rRoot, highPivot: rHigh, lowPivot: rLow });
+
+      const sRoot = new THREE.Group();
+      sRoot.visible = false;
+      const sHigh = new THREE.Group();
+      sHigh.rotation.y = Math.PI;
+      sHigh.scale.setScalar(2.6);
+      sHigh.add(buildSu57Model(false).root);
+      const sLow = new THREE.Group();
+      sLow.rotation.y = Math.PI;
+      sLow.scale.setScalar(2.6);
+      sLow.add(buildSu57LowModel(false).root);
+      sLow.visible = false;
+      sRoot.add(sHigh, sLow);
+      this.group.add(sRoot);
+      this.carrierSu57Slots.push({ root: sRoot, highPivot: sHigh, lowPivot: sLow });
+    }
   }
 
   private getOrCreateInstance(ship: NavalShip): ShipVisualInstance {
@@ -233,7 +278,13 @@ export class NavalView {
             vlsOpen: s.vlsOpenTimer > 0 ? 1 : 0,
           });
         } else if (inst.carrierRig) {
-          inst.carrierRig.setCarrierState({ radarDeg: s.radarAngleDeg });
+          const isLaunching = world.carrierAircraft.some(
+            (a) => a.carrierId === s.id && a.phase === 'launching',
+          );
+          inst.carrierRig.setCarrierState({
+            radarDeg: s.radarAngleDeg,
+            blastDeflector: isLaunching ? 1 : 0,
+          });
         }
       }
 
@@ -375,6 +426,41 @@ export class NavalView {
     this.projMesh.visible = projIdx > 0;
     this.projMesh.instanceMatrix.needsUpdate = true;
     if (this.projMesh.instanceColor) this.projMesh.instanceColor.needsUpdate = true;
+
+    // 10C: Sync embarked carrier Rafales & enemy Su-57s with distance LOD
+    let rafIdx = 0;
+    let suIdx = 0;
+    for (let i = 0; i < world.carrierAircraft.length; i++) {
+      const ac = world.carrierAircraft[i];
+      if (
+        ac.phase === 'hangered' ||
+        ac.phase === 'rearming' ||
+        ac.phase === 'destroyed'
+      ) {
+        continue;
+      }
+      const x = ac.prevPos.x + (ac.pos.x - ac.prevPos.x) * alpha;
+      const y = ac.prevPos.y + (ac.pos.y - ac.prevPos.y) * alpha;
+      const z = ac.prevPos.z + (ac.pos.z - ac.prevPos.z) * alpha;
+      const slot =
+        ac.kind === 'rafale'
+          ? this.carrierRafaleSlots[rafIdx++]
+          : this.carrierSu57Slots[suIdx++];
+      if (!slot) continue;
+      slot.root.visible = true;
+      slot.root.position.set(x, y, z);
+      this.lookVec.set(x + ac.dir.x * 20, y + ac.dir.y * 20, z + ac.dir.z * 20);
+      slot.root.lookAt(this.lookVec);
+      slot.root.rotateZ(ac.bankRad);
+      slot.highPivot.visible = !useLowLod;
+      slot.lowPivot.visible = useLowLod;
+    }
+    for (; rafIdx < this.carrierRafaleSlots.length; rafIdx++) {
+      this.carrierRafaleSlots[rafIdx].root.visible = false;
+    }
+    for (; suIdx < this.carrierSu57Slots.length; suIdx++) {
+      this.carrierSu57Slots[suIdx].root.visible = false;
+    }
 
     this.barMesh.count = barIdx;
     this.barMesh.visible = barIdx > 0;

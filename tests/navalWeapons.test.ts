@@ -70,6 +70,7 @@ describe('Milestone 10B — Destroyer Guns, 4-Missile Limit, Port Rearming & Ene
     world.missiles = [];
     const enemyCv = world.navalShips.find((s) => s.side === 'enemy')!;
     enemyCv.hp = 50; // keep alive while all 4 missiles launch
+    large.hp = 50; // isolate 4-missile firing from enemy carrier Su-57 counterfire
     large.pos.x = 4500;
     large.pos.z = 2600;
     enemyCv.pos.x = 4500;
