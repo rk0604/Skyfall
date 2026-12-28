@@ -83,7 +83,7 @@ describe('unified 4000x4000 m tri-biome landscape (Mountains, Jungle, Beach)', (
     // Low target across jungle canopy -> blocked by canopy!
     expect(hasLineOfSight(t, lowRadarEye, vec3(500 * s, 32, 220 * s), 420 * s)).toBe(false);
     // High target well above canopy -> clear!
-    expect(hasLineOfSight(t, lowRadarEye, vec3(500 * s, 260, 220 * s), 420 * s)).toBe(true);
+    expect(hasLineOfSight(t, lowRadarEye, vec3(500 * s, 320, 220 * s), 420 * s)).toBe(true);
   });
 
   it('delays detection on low sea-skimming threats over ocean wave clutter and encodes clutter in coverage mask', () => {

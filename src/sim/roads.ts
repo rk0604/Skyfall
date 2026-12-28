@@ -70,12 +70,12 @@ export interface ResupplyRoute {
   readonly estimatedSec: number;
 }
 
-/** Create a fresh road graph anchored at the city supply depot (node 0). */
+/** Create a fresh road graph anchored at the city supply depot (node 0) + free starter roads. */
 export function createRoadGraph(terrain: Terrain): RoadGraph {
   const dx = CONFIG.depot.x;
   const dz = CONFIG.depot.z;
   const dy = heightAt(terrain, dx, dz);
-  return {
+  const graph: RoadGraph = {
     depotNodeId: 0,
     nodes: [{ id: 0, x: dx, y: dy, z: dz, isDepot: true }],
     edges: [],
@@ -83,6 +83,42 @@ export function createRoadGraph(terrain: Terrain): RoadGraph {
     nextEdgeId: 1,
     version: 1,
   };
+
+  // Stage 7: Populate free ($0) starter roads linking Depot, City, Airport, Power Plant & Port!
+  if (terrain.starterRoads && terrain.starterRoads.length > 0) {
+    const getOrAddNode = (x: number, z: number): number => {
+      const existing = findNearestRoadNode(graph, x, z, 28);
+      if (existing) return existing.id;
+      const id = graph.nextNodeId++;
+      graph.nodes.push({ id, x, y: heightAt(terrain, x, z), z });
+      return id;
+    };
+
+    for (const seg of terrain.starterRoads) {
+      const aId = getOrAddNode(seg.ax, seg.az);
+      const bId = getOrAddNode(seg.bx, seg.bz);
+      if (aId === bId) continue;
+      const na = graph.nodes.find((n) => n.id === aId)!;
+      const nb = graph.nodes.find((n) => n.id === bId)!;
+      const len = Math.hypot(nb.x - na.x, nb.z - na.z);
+      if (len < 2) continue;
+      graph.edges.push({
+        id: graph.nextEdgeId++,
+        a: aId,
+        b: bId,
+        length: len,
+        isBridge: seg.isBridge,
+        cost: 0,
+        deckY: seg.isBridge
+          ? Math.max(na.y, nb.y, CONFIG.terrain.riverWaterY + 3.2)
+          : (na.y + nb.y) * 0.5,
+        destroyed: false,
+      });
+    }
+    graph.version += 1;
+  }
+
+  return graph;
 }
 
 /** Find an existing road node near (wx, wz), preferring the depot within its snap radius. */

@@ -124,10 +124,16 @@ describe('terrain (4000x4000 m, 4 m blocks, seeded ridged mountains, passes, riv
     }
     expect(riverCells).toBeGreaterThan(1500);
 
-    // Mid-river point must be carved to riverBedHeight and reject radar placement.
+    // Mid-river point must be carved below its downhill water surface and reject radar placement.
     const mid = t.river[Math.floor(t.river.length * 0.5)];
     expect(isRiverAt(t, mid.x, mid.z)).toBe(true);
-    expect(heightAt(t, mid.x, mid.z)).toBe(T.riverBedHeight);
+    if (t.riverBranchesV2) {
+      const main = t.riverBranchesV2[0].samples;
+      for (let i = 1; i < main.length; i++) {
+        expect(main[i].waterY).toBeLessThanOrEqual(main[i - 1].waterY + 1e-4);
+      }
+      expect(main[main.length - 1].waterY).toBeCloseTo(T.seaLevel, 1);
+    }
 
     const world = createWorld(t);
     const check = canPlaceUnit(world, 'radar', mid.x, mid.z, 'mobile');

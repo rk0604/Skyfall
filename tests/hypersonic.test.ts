@@ -47,7 +47,7 @@ describe('8C Avangard-inspired hypersonic glider', () => {
     // 1. Measure first-detection-to-impact time with forward radar network (no firing).
     const wObserve = createWorld(terrain);
     // Forward Search radars in northern/central clearings & foothills overlooking approaches.
-    const beachRadarX = coastlineX(420 * s) - 24 * s;
+    const beachRadarX = coastlineX(420 * s, terrain) - 24 * s;
     expect(placeUnit(wObserve, 'radar', 280 * s, 460 * s, 'search')).not.toBeNull();
     expect(placeUnit(wObserve, 'radar', 588 * s, 372 * s, 'search')).not.toBeNull();
     expect(placeUnit(wObserve, 'radar', beachRadarX, 420 * s, 'search')).not.toBeNull();

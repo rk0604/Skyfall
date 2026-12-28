@@ -1,6 +1,6 @@
 import { CONFIG } from '../config';
 import { hash2 } from './rng';
-import { BIOME, coastlineX } from './terrain';
+import { BIOME } from './terrainTypes';
 
 /** Mountain/alpine colour bands by column elevation (meters, 4000x4000 m scale). */
 const MOUNTAIN_BANDS: { maxH: number; hex: number }[] = [
@@ -92,8 +92,7 @@ export function buildTerrainColorAoBytes(
   }
 
   for (let cz = 0; cz < gridDepth; cz++) {
-    const wz = (cz + 0.5) * cellSize;
-    const shoreX = coastlineX(wz);
+    const shoreX = 3240;
     const rowOff = cz * gridWidth;
 
     for (let cx = 0; cx < gridWidth; cx++) {
@@ -121,20 +120,33 @@ export function buildTerrainColorAoBytes(
         hex = h <= 12 ? 0xf3dfa2 : 0xe9cf86;
         jMult = 0.7;
       } else if (b === BIOME.JUNGLE_CANOPY) {
-        hex = 0x2d5a27;
+        // Soft natural forest floor (no solid dark square carpet!)
+        hex = 0x55843c;
       } else if (b === BIOME.JUNGLE_CLEARING) {
-        hex = h > 36 ? 0x6f7a52 : 0x7cb342;
+        hex = h > 36 ? 0x6f8c46 : 0x7fae4e;
+      } else if (b === BIOME.FARMLAND) {
+        // Subtle patchwork agricultural fields near the city & valley floor
+        const fx = Math.floor(cx / 18);
+        const fz = Math.floor(cz / 14);
+        const patch = hash2(fx, fz, 77);
+        hex =
+          patch < 0.25
+            ? 0x9bb352
+            : patch < 0.5
+              ? 0xb8b05c
+              : patch < 0.75
+                ? 0x7ca64e
+                : 0x8f9c54;
+        jMult = 0.4;
       } else if (b === BIOME.CITY) {
-        hex = 0x7ca655;
-        jMult = 0.45;
+        hex = 0x7fae4e;
+        jMult = 0.4;
       } else if (b === BIOME.AIRPORT_PAD) {
-        // Graded flat meadow/apron reserved for the airport (7D).
-        hex = 0x87a96b;
-        jMult = 0.3;
+        hex = 0x7fae4e;
+        jMult = 0.35;
       } else if (b === BIOME.POWER_PAD) {
-        // Graded flat utility pad reserved for the power plant / coastal port.
-        hex = 0x8fa368;
-        jMult = 0.3;
+        hex = 0x7fae4e;
+        jMult = 0.35;
       } else if (b === BIOME.WETLAND) {
         // Low coastal wetland delta marshland & silty tidal islands.
         const mHash = hash2(cx >> 1, cz >> 1, 211);

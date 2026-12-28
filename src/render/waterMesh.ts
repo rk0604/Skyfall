@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { CONFIG } from '../config';
-import type { Terrain } from '../sim/terrain';
+import { BIOME, type Terrain } from '../sim/terrain';
 
 export interface RiverWaterMesh {
   readonly mesh: THREE.Mesh;
@@ -9,65 +9,80 @@ export interface RiverWaterMesh {
 }
 
 /**
- * Builds a single flat ribbon mesh following the carved river channel from the
- * mountains to the eastern sea, shaded with a cheap UV-scrolling ripple shader
- * (1 draw call, ~168 triangles, no fluid simulation or reflections).
+ * Builds a single zero-artifact downhill river water surface mesh directly from
+ * `BIOME.RIVER` cells and their monotonic `waterHeights` (1 draw call total,
+ * cheap UV-scrolling ripple shader, ZERO overlapping ribbon triangles or blue
+ * shards at tributary confluences and delta splits!).
  */
 export function buildRiverWaterMesh(terrain: Terrain): RiverWaterMesh {
-  const branches =
-    terrain.riverBranches && terrain.riverBranches.length > 0
-      ? terrain.riverBranches
-      : [terrain.river];
-  const waterY = CONFIG.terrain.riverWaterY;
+  const gw = terrain.gridWidth;
+  const gd = terrain.gridDepth;
+  const cs = terrain.cellSize;
+  const biomes = terrain.biomes;
+  const heights = terrain.heights;
+  const waterH = terrain.waterHeights;
+  const fallbackY = CONFIG.terrain.riverWaterY;
 
   const positions: number[] = [];
   const uvs: number[] = [];
-  const progress: number[] = [];
   const indices: number[] = [];
 
-  for (let bIdx = 0; bIdx < branches.length; bIdx++) {
-    const pts = branches[bIdx];
-    if (pts.length < 2) continue;
-    const vertStart = positions.length / 3;
-    let cumDist = 0;
-    for (let i = 0; i < pts.length; i++) {
-      const p = pts[i];
-      if (i > 0) {
-        cumDist += Math.hypot(p.x - pts[i - 1].x, p.z - pts[i - 1].z);
+  // Greedy-merge horizontal runs of contiguous river cells at the same quantized water level
+  // to keep triangle count tiny (~2-5k tris across the entire 4000x4000 m river + delta!).
+  const uvTile = cs >= 4 ? 96 : 32;
+  let vertCount = 0;
+
+  for (let cz = 0; cz < gd; cz++) {
+    const row = cz * gw;
+    let cx = 0;
+    while (cx < gw) {
+      const idx = row + cx;
+      if (biomes[idx] !== BIOME.RIVER) {
+        cx++;
+        continue;
+      }
+      const wyRaw = waterH && waterH[idx] > 0 ? waterH[idx] : fallbackY;
+      // Sit smoothly above the carved riverbed and neatly tucked below the sloped banks
+      const wy = Math.round(Math.max(heights[idx] + 1.2, wyRaw) * 2) * 0.5;
+
+      let runEnd = cx + 1;
+      while (runEnd < gw && biomes[row + runEnd] === BIOME.RIVER) {
+        const nIdx = row + runEnd;
+        const nRaw = waterH && waterH[nIdx] > 0 ? waterH[nIdx] : fallbackY;
+        const nWy = Math.round(Math.max(heights[nIdx] + 1.2, nRaw) * 2) * 0.5;
+        if (Math.abs(nWy - wy) > 0.25) break;
+        runEnd++;
       }
 
-      const prev = pts[Math.max(0, i - 1)];
-      const next = pts[Math.min(pts.length - 1, i + 1)];
-      const tx = next.x - prev.x;
-      const tz = next.z - prev.z;
-      const len = Math.hypot(tx, tz) || 1;
-      const nx = -tz / len;
-      const nz = tx / len;
+      const x0 = cx * cs;
+      const x1 = runEnd * cs;
+      const z0 = cz * cs;
+      const z1 = (cz + 1) * cs;
 
-      // Tuck ribbon slightly inside the voxel banks so jagged voxel edges clip cleanly.
-      const bankTuck = terrain.cellSize >= 4 ? 10.0 : 5.0;
-      const uvTile = terrain.cellSize >= 4 ? 110 : 34;
-      const halfW = p.width * 0.5 + bankTuck;
-      const lx = p.x - nx * halfW;
-      const lz = p.z - nz * halfW;
-      const rx = p.x + nx * halfW;
-      const rz = p.z + nz * halfW;
-
-      positions.push(lx, waterY, lz, rx, waterY, rz);
-      uvs.push(0, cumDist / uvTile, 1, cumDist / uvTile);
-      progress.push(p.t, p.t);
-
-      if (i < pts.length - 1) {
-        const base = vertStart + i * 2;
-        indices.push(base, base + 2, base + 1, base + 1, base + 2, base + 3);
-      }
+      positions.push(
+        x0, wy, z0,
+        x1, wy, z0,
+        x0, wy, z1,
+        x1, wy, z1,
+      );
+      uvs.push(
+        x0 / uvTile, z0 / uvTile,
+        x1 / uvTile, z0 / uvTile,
+        x0 / uvTile, z1 / uvTile,
+        x1 / uvTile, z1 / uvTile,
+      );
+      indices.push(
+        vertCount, vertCount + 2, vertCount + 1,
+        vertCount + 1, vertCount + 2, vertCount + 3,
+      );
+      vertCount += 4;
+      cx = runEnd;
     }
   }
 
   const geom = new THREE.BufferGeometry();
   geom.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
   geom.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
-  geom.setAttribute('aProgress', new THREE.Float32BufferAttribute(progress, 1));
   geom.setIndex(indices);
   geom.computeBoundingBox();
   geom.computeBoundingSphere();
@@ -87,17 +102,14 @@ export function buildRiverWaterMesh(terrain: Terrain): RiverWaterMesh {
     transparent: true,
     depthWrite: false,
     polygonOffset: true,
-    polygonOffsetFactor: -2,
-    polygonOffsetUnits: -2,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -1,
     side: THREE.FrontSide,
     vertexShader: `
-      attribute float aProgress;
       varying vec2 vUv;
-      varying float vProgress;
       varying float vFogDepth;
       void main() {
         vUv = uv;
-        vProgress = aProgress;
         vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
         vFogDepth = -mvPosition.z;
         gl_Position = projectionMatrix * mvPosition;
@@ -112,30 +124,20 @@ export function buildRiverWaterMesh(terrain: Terrain): RiverWaterMesh {
       uniform float uFogNear;
       uniform float uFogFar;
       varying vec2 vUv;
-      varying float vProgress;
       varying float vFogDepth;
 
       void main() {
-        // Cheap downstream scrolling current ripples (no reflections / no fluid sim).
-        float flow1 = sin((vUv.y - uTime) * 6.28318 + sin(vUv.x * 12.566) * 0.45);
-        float flow2 = sin((vUv.y * 1.9 - uTime * 1.55) * 6.28318 - vUv.x * 9.42);
+        // Cheap downstream-flowing current ripples (zero reflections, zero fluid sim).
+        float flow1 = sin((vUv.x - uTime * 1.1 + vUv.y * 0.45) * 6.28318);
+        float flow2 = sin((vUv.x * 1.7 - uTime * 1.55 - vUv.y * 0.85) * 6.28318);
         float ripple = 0.5 + 0.5 * (flow1 * 0.6 + flow2 * 0.4);
 
-        float bankEdge = abs(vUv.x - 0.5) * 2.0;
-        float foam = smoothstep(0.66, 0.92, bankEdge) * (0.45 + 0.55 * ripple);
-        float glint = smoothstep(0.76, 0.96, ripple) * (1.0 - bankEdge * 0.5) * 0.34;
-
-        vec3 col = mix(uDeepColor, uShallowColor, 0.32 + ripple * 0.48);
-        col = mix(col, uFoamColor, clamp(foam * 0.46 + glint, 0.0, 0.72));
-
-        // Feather river mouth gently into the eastern ocean surf.
-        float mouthFade = 1.0 - smoothstep(0.84, 0.99, vProgress);
-        float headFade = smoothstep(0.0, 0.03, vProgress);
-        float alpha = 0.88 * mouthFade * headFade;
+        vec3 col = mix(uDeepColor, uShallowColor, 0.35 + ripple * 0.45);
+        col = mix(col, uFoamColor, smoothstep(0.76, 0.98, ripple) * 0.28);
 
         float fogFactor = smoothstep(uFogNear, uFogFar, vFogDepth);
         col = mix(col, uFogColor, fogFactor);
-        gl_FragColor = vec4(col, alpha);
+        gl_FragColor = vec4(col, 0.86);
       }
     `,
   });

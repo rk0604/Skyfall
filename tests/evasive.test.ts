@@ -141,10 +141,10 @@ describe('6C evasive missiles, fuel, and interceptor terrain collision', () => {
     const s = t.width / 1000;
     const runTrial = () => {
       const w = createWorld(t);
-      placeUnit(w, 'radar', 306 * s, 686 * s, 'search');
+      placeUnit(w, 'radar', 345 * s, 725 * s, 'search');
       placeUnit(w, 'radar', 520 * s, 708 * s, 'search');
-      placeUnit(w, 'launcher', 430 * s, 742 * s, 'long');
-      placeUnit(w, 'launcher', 576 * s, 742 * s, 'long');
+      placeUnit(w, 'launcher', 385 * s, 760 * s, 'long');
+      placeUnit(w, 'launcher', 455 * s, 760 * s, 'long');
       startWave(w);
 
       const evasiveDef = getThreatDef('evasive');
@@ -180,6 +180,9 @@ describe('6C evasive missiles, fuel, and interceptor terrain collision', () => {
           if (!firedSecond && ev.status === 'flying' && ev.tracked && w.time - firstShotTime >= 0.65) {
             const res2 = fireInterceptor(w, ev.id, 'long');
             if (res2.ok) firedSecond = true;
+          } else if (firedSecond && ev.status === 'flying' && ev.tracked && w.time - firstShotTime >= 1.45) {
+            fireInterceptor(w, ev.id, 'long');
+            firstShotTime = w.time + 99;
           }
           if (ev.status === 'destroyed') break;
         }

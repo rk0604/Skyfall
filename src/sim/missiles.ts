@@ -311,7 +311,7 @@ export function buildRoute(
       z < terrain.depth
     ) {
       const topObs = maxObstacleNear(terrain, x, z);
-      const minClearY = topObs + 7.5;
+      const minClearY = topObs + 14.0;
       if (y < minClearY) y = minClearY;
     }
 
@@ -329,7 +329,7 @@ export function buildRoute(
       const avgY = (points[i - 1].y + p.y * 2 + points[i + 1].y) * 0.25;
       if (terrain && p.x >= 0 && p.x < terrain.width && p.z >= 0 && p.z < terrain.depth) {
         const topObs = maxObstacleNear(terrain, p.x, p.z);
-        p.y = Math.min(maxAlt, Math.max(avgY, topObs + 7.0));
+        p.y = Math.min(maxAlt, Math.max(avgY, topObs + 14.0));
       } else {
         p.y = Math.min(maxAlt, avgY);
       }

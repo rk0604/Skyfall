@@ -41,7 +41,7 @@ import {
 } from './sim/roads';
 import { Stress9Scenario } from './sim/stress9';
 import { workingCraneCount } from './sim/port';
-import { generateTerrain, pickTerrainRay } from './sim/terrain';
+import { generateTerrainAsync, pickTerrainRay } from './sim/terrain';
 import {
   ammoRemainingByVariant,
   buyAirUnit,
@@ -133,7 +133,7 @@ async function bootstrap(): Promise<void> {
   renderer.shadowMap.enabled = false;
   app.appendChild(renderer.domElement);
 
-  setLoadingProgress(0.05, 'Generating 500×500 heightmap (typed arrays)...');
+  setLoadingProgress(0.05, 'Generating 4000×4000 m terrain in Web Worker...');
   // Yield one paint frame so the loading bar renders immediately.
   await new Promise((r) => requestAnimationFrame(r));
 
@@ -141,10 +141,17 @@ async function bootstrap(): Promise<void> {
   const parsedSeed = seedParam !== null ? Number.parseInt(seedParam, 10) : NaN;
   const initialSeed = Number.isFinite(parsedSeed) && parsedSeed >= 0 ? parsedSeed : CONFIG.terrain.seed;
 
-  let terrain = generateTerrain(CONFIG.terrain, CONFIG.city, initialSeed);
+  const tLoadStart = performance.now();
+  let terrain = await generateTerrainAsync(initialSeed);
+  const tGenDone = performance.now();
+  setLoadingProgress(0.22, 'Building 64 3-LOD terrain chunks in Web Workers...');
   const initialChunks = await buildTerrainChunksAsync(terrain, (frac, msg) => {
-    setLoadingProgress(frac, msg);
+    setLoadingProgress(0.22 + frac * 0.78, msg);
   });
+  const tTotalLoadMs = performance.now() - tLoadStart;
+  console.info(
+    `[TerrainV2 Load] workerGen=${(tGenDone - tLoadStart).toFixed(0)}ms (inner=${(terrain.genMs ?? 0).toFixed(0)}ms) | totalLoad=${tTotalLoadMs.toFixed(0)}ms`,
+  );
 
   const world = createWorld(terrain);
   // Testing mode: unlimited budget enabled by default in the browser (toggleable with [U]).
@@ -1039,9 +1046,9 @@ async function bootstrap(): Promise<void> {
     await new Promise((r) => requestAnimationFrame(r));
 
     try {
-      const newTerrain = generateTerrain(CONFIG.terrain, CONFIG.city, seed);
+      const newTerrain = await generateTerrainAsync(seed);
       const newChunks = await buildTerrainChunksAsync(newTerrain, (frac, msg) => {
-        setLoadingProgress(frac, `Seed #${seed} · ${msg}`);
+        setLoadingProgress(0.22 + frac * 0.78, `Seed #${seed} · ${msg}`);
       });
 
       terrain = newTerrain;

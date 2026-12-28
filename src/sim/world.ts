@@ -772,6 +772,19 @@ export function canPlaceUnit(
   if (biome === BIOME.POWER_PAD) {
     return { ok: false, reason: 'Reserved for power plant' };
   }
+  // Geometric clearance for airport, power plant & coastal port (since terrainV2 blends pads naturally)
+  const ap = CONFIG.airport;
+  if (Math.abs(x - ap.x) < 245 && Math.abs(z - (ap.z + 18)) < 110) {
+    return { ok: false, reason: 'Reserved for airport & runway' };
+  }
+  const pp = CONFIG.powerPlant;
+  if (Math.abs(x - pp.x) < 96 && Math.abs(z - pp.z) < 92) {
+    return { ok: false, reason: 'Reserved for power plant' };
+  }
+  const pt = CONFIG.port;
+  if (x >= pt.quayX - pt.apronWidth && x <= pt.quayX + 32 && Math.abs(z - pt.z) <= pt.quayHalfD) {
+    return { ok: false, reason: 'Reserved for coastal port' };
+  }
 
   const cityDist = Math.hypot(x - CONFIG.city.x, z - CONFIG.city.z);
   if (cityDist < CONFIG.city.hitRadius + CONFIG.economy.cityNoBuildPadding) {
