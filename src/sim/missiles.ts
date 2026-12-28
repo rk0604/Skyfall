@@ -551,6 +551,14 @@ export function createWave(
       }
     }
 
+    // 9B: Spread city-bound threats across Downtown, Residential, and Industrial districts!
+    if (targetKind === 'city' && CONFIG.city.districts.length > 0) {
+      const distIdx = Math.floor(rand() * CONFIG.city.districts.length);
+      const district = CONFIG.city.districts[distIdx];
+      targetPos = vec3(district.x, CONFIG.terrain.cityGroundHeight + 12, district.z);
+      waypoints = [...waypoints.slice(0, -1), [district.x, district.z]];
+    }
+
     const route = buildRoute(waypoints, def, phaseOffset, terrain, overrideTargetY);
     const start = sampleRoute(route, 0);
 

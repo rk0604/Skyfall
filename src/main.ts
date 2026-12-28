@@ -4,6 +4,7 @@ import { CONFIG } from './config';
 import { BlobShadowView } from './render/blobShadows';
 import { CameraRig } from './render/cameraRig';
 import { CityEffectsView } from './render/cityEffects';
+import { CityView } from './render/cityView';
 import { FacilitiesView } from './render/facilitiesView';
 import { InterceptorView } from './render/interceptorView';
 import { MinimapView } from './render/minimap';
@@ -150,6 +151,7 @@ async function bootstrap(): Promise<void> {
   const facilitiesView = new FacilitiesView();
   const stress9Sim = new Stress9Scenario(terrain);
   const stress9View = new Stress9View();
+  const cityView = new CityView();
   const cityEffects = new CityEffectsView();
   const blobShadows = new BlobShadowView();
   scene.add(
@@ -160,6 +162,7 @@ async function bootstrap(): Promise<void> {
     roadView.group,
     facilitiesView.group,
     stress9View.group,
+    cityView.group,
     cityEffects.group,
     blobShadows.mesh,
   );
@@ -483,6 +486,7 @@ async function bootstrap(): Promise<void> {
         <span class="hud-label">City Health</span>
         <div class="health-pips" id="hud-health-pips"></div>
       </div>
+      <div class="biome-legend" id="hud-districts" style="margin-top:2px;margin-bottom:4px;font-size:10.5px;letter-spacing:0.02em;">DT 2/2 · RES 1/1 · IND 1/1</div>
       <div class="stat-grid">
         <div class="mini-stat">
           <span class="hud-label">Interceptors</span>
@@ -585,6 +589,7 @@ async function bootstrap(): Promise<void> {
   document.body.appendChild(topRightEl);
 
   const hudHealthPips = sidebarEl.querySelector<HTMLDivElement>('#hud-health-pips')!;
+  const hudDistricts = sidebarEl.querySelector<HTMLDivElement>('#hud-districts')!;
   const hudAmmo = sidebarEl.querySelector<HTMLElement>('#hud-ammo')!;
   const hudMissiles = sidebarEl.querySelector<HTMLElement>('#hud-missiles')!;
   const hudScore = sidebarEl.querySelector<HTMLElement>('#hud-score')!;
@@ -1084,7 +1089,8 @@ async function bootstrap(): Promise<void> {
       missileView.sync(world, 1, rig.camera, camDist, hoveredMissileId);
       interceptorView.sync(world, 1);
       blobShadows.sync(world, 1, camDist);
-      cityEffects.update(world.cityHits, 0, true);
+      cityView.sync(world.cityDistricts, camDist);
+      cityEffects.update(world.cityDistricts, 0, true);
       renderer.render(scene, rig.camera);
     },
   });
@@ -1468,6 +1474,7 @@ async function bootstrap(): Promise<void> {
     scoreText: '',
     facilitiesText: '',
     timeKey: '',
+    districtsKey: '',
     graphics: '',
     autoFire: '',
     budgetKey: '',
@@ -1492,6 +1499,16 @@ async function bootstrap(): Promise<void> {
     if (hudCache.hp !== hp) {
       hudCache.hp = hp;
       renderHealthPips(hp, CONFIG.city.maxHealth);
+    }
+
+    const districtsText = world.cityDistricts
+      .map((d) => `${d.shortName} ${d.hp}/${d.maxHp}`)
+      .join(' · ');
+    if (hudCache.districtsKey !== districtsText) {
+      hudCache.districtsKey = districtsText;
+      hudDistricts.textContent = districtsText;
+      hudDistricts.style.color =
+        hp < CONFIG.city.maxHealth ? (hp <= 1 ? '#f87171' : '#fbbf24') : '#94a3b8';
     }
 
     const ammo = totalAmmoRemaining(world);
@@ -1897,7 +1914,8 @@ async function bootstrap(): Promise<void> {
     missileView.sync(world, lastAlpha, rig.camera, camDist, hoveredMissileId);
     interceptorView.sync(world, lastAlpha);
     blobShadows.sync(world, lastAlpha, camDist);
-    cityEffects.update(world.cityHits, dtReal, world.paused);
+    cityView.sync(world.cityDistricts, camDist);
+    cityEffects.update(world.cityDistricts, dtReal, world.paused);
     minimap?.update(world, rig, now);
     updateOddsBadge(lastAlpha);
     updateUI();

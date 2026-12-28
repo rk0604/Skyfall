@@ -107,20 +107,28 @@ export const CONFIG = {
     sideWallWidth: 256,
     sideWallHeight: 148,
     sideWallNoiseScale: 0.0055,
-    /** Flattened plateau the city is built on. */
-    cityFlatRadius: 280,
+    /** Flattened plateau the 2x bigger city is built on (cleanly separated from airport, power plant & river). */
+    cityFlatRadius: 310,
     cityGroundHeight: 12,
   },
 
   city: {
     x: 2000,
     z: 3500,
-    /** Radius of the city's hit volume (meters). */
-    hitRadius: 88,
-    /** Scale applied to the instanced voxel city model. */
+    /** 2x footprint dimensions (meters) with Downtown, Residential & Industrial districts. */
+    footprintW: 340,
+    footprintD: 260,
+    /** Overall city approach hit radius (meters). */
+    hitRadius: 110,
+    /** Scale applied to legacy helpers. */
     modelScale: 15.0,
-    /** City survives 3 hits; the 4th hit loses. */
+    /** Total city health = sum of all 3 district HPs (2 + 1 + 1 = 4). */
     maxHealth: 4,
+    districts: [
+      { id: 'downtown', name: 'Downtown', shortName: 'DT', x: 2000, z: 3485, hitRadius: 72, maxHp: 2 },
+      { id: 'residential', name: 'Residential', shortName: 'RES', x: 1892, z: 3530, hitRadius: 68, maxHp: 1 },
+      { id: 'industrial', name: 'Industrial', shortName: 'IND', x: 2108, z: 3510, hitRadius: 68, maxHp: 1 },
+    ] as const,
   },
 
   /** Hard playable airspace envelope so missiles & interceptors never fly off-screen. */
@@ -129,10 +137,10 @@ export const CONFIG = {
     maxAltitude: 340,
   },
 
-  /** Logistics depot near the city where resupply trucks spawn. */
+  /** Logistics depot near the north edge of the 2x city where resupply trucks spawn. */
   depot: {
     x: 2000,
-    z: 3248,
+    z: 3236,
     snapRadius: 120,
     modelScale: 8.5,
   },

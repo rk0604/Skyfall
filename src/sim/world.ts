@@ -145,6 +145,32 @@ export interface SimExplosion {
   readonly createdAt: number;
 }
 
+export type CityDistrictId = (typeof CONFIG.city.districts)[number]['id'];
+
+export interface CityDistrictState {
+  readonly id: CityDistrictId;
+  readonly name: string;
+  readonly shortName: string;
+  readonly x: number;
+  readonly z: number;
+  readonly hitRadius: number;
+  hp: number;
+  readonly maxHp: number;
+}
+
+export function createCityDistricts(): CityDistrictState[] {
+  return CONFIG.city.districts.map((d) => ({
+    id: d.id,
+    name: d.name,
+    shortName: d.shortName,
+    x: d.x,
+    z: d.z,
+    hitRadius: d.hitRadius,
+    hp: d.maxHp,
+    maxHp: d.maxHp,
+  }));
+}
+
 export interface SimWorld {
   terrain: Terrain;
   phase: GamePhase;
@@ -171,6 +197,8 @@ export interface SimWorld {
   explosions: SimExplosion[];
   nextExplosionId: number;
   cityHits: number;
+  /** 9B: Individually damageable city districts (Downtown, Residential, Industrial). */
+  cityDistricts: CityDistrictState[];
   /** 7C Road/bridge graph, cached route tree (recomputed ONLY when network changes), and trucks. */
   roadGraph: RoadGraph;
   roadTree: CachedRoadTree;
@@ -226,6 +254,7 @@ export function createWorld(terrain: Terrain): SimWorld {
     explosions: [],
     nextExplosionId: 1,
     cityHits: 0,
+    cityDistricts: createCityDistricts(),
     roadGraph,
     roadTree,
     lastCachedRoadVersion: roadGraph.version,
@@ -266,8 +295,45 @@ export function unitRange(
   return getInterceptorDef((variantId as InterceptorVariantId) ?? 'long').range;
 }
 
+/** Total city health derived from the sum of all surviving city districts (9B). */
 export function cityHealth(world: SimWorld): number {
-  return Math.max(0, CONFIG.city.maxHealth - world.cityHits);
+  let sum = 0;
+  for (const d of world.cityDistricts) {
+    if (d.hp > 0) sum += d.hp;
+  }
+  return sum;
+}
+
+/**
+ * 9B: Apply damage to the nearest standing city district at `impactPos`.
+ * Updates `world.cityHits` from aggregate district damage and deducts cityHit score.
+ */
+export function damageCityAt(
+  world: SimWorld,
+  impactPos: Vec3,
+  damage = 1,
+): CityDistrictState | null {
+  let target: CityDistrictState | null = null;
+  let bestDistSq = Infinity;
+  for (const d of world.cityDistricts) {
+    if (d.hp <= 0) continue;
+    const dx = d.x - impactPos.x;
+    const dz = d.z - impactPos.z;
+    const dSq = dx * dx + dz * dz;
+    if (dSq < bestDistSq) {
+      bestDistSq = dSq;
+      target = d;
+    }
+  }
+  if (!target) return null;
+
+  const dealt = Math.min(target.hp, Math.max(1, damage));
+  target.hp -= dealt;
+  const maxHp = world.cityDistricts.reduce((acc, d) => acc + d.maxHp, 0);
+  world.cityHits = Math.max(0, maxHp - cityHealth(world));
+  world.score += CONFIG.scoring.cityHit;
+  pushExplosion(world, impactPos, 'city');
+  return target;
 }
 
 /**
@@ -715,6 +781,7 @@ export function startWave(world: SimWorld, opts: StartWaveOptions = {}): boolean
   world.phase = 'wave';
   world.time = 0;
   world.cityHits = 0;
+  world.cityDistricts = createCityDistricts();
   world.bridgesDestroyed = 0;
   world.trucksDestroyed = 0;
   world.unitsDestroyed = 0;
@@ -763,6 +830,7 @@ export function returnToSetupKeepLayout(world: SimWorld): void {
   world.slowMo = false;
   world.autoFireTimer = 0;
   world.cityHits = 0;
+  world.cityDistricts = createCityDistricts();
   world.bridgesDestroyed = 0;
   world.trucksDestroyed = 0;
   world.unitsDestroyed = 0;
@@ -808,6 +876,7 @@ export function resetToSetup(world: SimWorld): void {
   world.slowMo = false;
   world.autoFireTimer = 0;
   world.cityHits = 0;
+  world.cityDistricts = createCityDistricts();
   world.bridgesDestroyed = 0;
   world.trucksDestroyed = 0;
   world.score = 0;
@@ -1634,21 +1703,21 @@ export function stepWorld(world: SimWorld, dt: number): void {
         continue;
       }
     } else {
-      // Standard city impact check (city health still decides win or loss!).
-      const dx = m.pos.x - city.x;
-      const dz = m.pos.z - city.z;
+      // Standard city impact check: damages the specific district struck (city health = sum of districts).
+      const hitTargetX = m.targetPos ? m.targetPos.x : city.x;
+      const hitTargetZ = m.targetPos ? m.targetPos.z : city.z;
+      const dx = m.pos.x - hitTargetX;
+      const dz = m.pos.z - hitTargetZ;
       const dy = m.pos.y - CONFIG.missiles.targetY;
       const hitCity =
-        reachedEnd || dx * dx + dy * dy + dz * dz <= city.hitRadius * city.hitRadius * 0.25;
+        reachedEnd || dx * dx + dy * dy + dz * dz <= city.hitRadius * city.hitRadius * 0.22;
 
       if (hitCity) {
         m.status = 'impacted';
         m.tracked = false;
         m.continuousTrackSec = 0;
         if (m.def.damage > 0) {
-          world.cityHits += m.def.damage;
-          world.score += CONFIG.scoring.cityHit;
-          pushExplosion(world, m.pos, 'city');
+          damageCityAt(world, m.pos, m.def.damage);
         } else {
           pushExplosion(world, m.pos, 'dud');
         }

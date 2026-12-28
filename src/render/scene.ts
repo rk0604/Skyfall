@@ -3,7 +3,6 @@ import { CONFIG } from '../config';
 import type { Terrain } from '../sim/terrain';
 import { buildEnvironmentProps, type EnvironmentPropsGroup } from './environmentProps';
 import type { TerrainChunkGroup } from './terrainMesh';
-import { buildCityModel } from './voxelModels';
 import { buildRiverWaterMesh, type RiverWaterMesh } from './waterMesh';
 
 const R = CONFIG.render;
@@ -66,18 +65,6 @@ export function buildScene(terrain: Terrain, terrainChunks: TerrainChunkGroup): 
   // West & East outer bands (spanning [0, depth] cleanly flush with map edge)
   addOceanStrip(oceanPad, terrain.depth, -oceanPad * 0.5, cz);
   addOceanStrip(oceanPad, terrain.depth, terrain.width + oceanPad * 0.5, cz);
-
-  const city = buildCityModel();
-  city.position.set(CONFIG.city.x, CONFIG.terrain.cityGroundHeight, CONFIG.city.z);
-  city.scale.setScalar(CONFIG.city.modelScale);
-  city.traverse((o) => {
-    const m = o as THREE.Mesh;
-    if (m.isMesh) {
-      m.castShadow = false;
-      m.receiveShadow = false;
-    }
-  });
-  scene.add(city);
 
   const built: BuiltScene = {
     scene,

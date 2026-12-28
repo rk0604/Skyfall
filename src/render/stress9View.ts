@@ -43,23 +43,12 @@ export class Stress9View {
     this.group.visible = stress.active;
     if (!stress.active) return;
 
+    // 9B real 2× CityView is now mounted in the scene; hide the 9A placeholder city blocks
+    // to avoid double-drawing buildings on top of the real districts.
     if (!this.cityBuilt) {
       this.cityBuilt = true;
-      const blocks = stress.cityBlocks;
-      const n = Math.min(220, blocks.length);
-      for (let i = 0; i < n; i++) {
-        const b = blocks[i];
-        this.dummy.position.set(b.x, b.y, b.z);
-        this.dummy.rotation.set(0, 0, 0);
-        this.dummy.scale.set(b.sx, b.sy, b.sz);
-        this.dummy.updateMatrix();
-        this.bigCityMesh.setMatrixAt(i, this.dummy.matrix);
-        this.col.setHex(b.colorHex);
-        this.bigCityMesh.setColorAt(i, this.col);
-      }
-      this.bigCityMesh.count = n;
-      this.bigCityMesh.instanceMatrix.needsUpdate = true;
-      if (this.bigCityMesh.instanceColor) this.bigCityMesh.instanceColor.needsUpdate = true;
+      this.bigCityMesh.count = 0;
+      this.bigCityMesh.visible = false;
     }
 
     let eIdx = 0;
