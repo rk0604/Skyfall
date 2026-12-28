@@ -23,7 +23,8 @@ export type MissileTargetKind =
   | 'power-plant'
   | 'unit'
   | 'port-crane'
-  | 'port-ship';
+  | 'port-ship'
+  | 'naval-ship';
 
 export interface Missile {
   readonly id: number;
@@ -44,9 +45,10 @@ export interface Missile {
   targetUnitId?: number;
   /** 8D: Human-readable label of targeted unit (shown once tracked). */
   targetUnitLabel?: string;
-  /** 9C: Optional port crane or ship ID targeted by this missile. */
+  /** 9C/10B: Optional port crane, cargo ship, or friendly warship ID targeted by this missile. */
   targetPortCraneId?: number;
   targetPortShipId?: number;
+  targetNavalShipId?: number;
   targetPos?: Vec3;
   status: MissileStatus;
   distance: number;

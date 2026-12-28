@@ -34,14 +34,47 @@ export interface NavalShip {
   listAngleRad: number;
   radarAngleDeg: number;
   turretYawDeg: number;
+  vlsOpenTimer: number;
   cruiseMissiles: number;
   readonly maxCruiseMissiles: number;
+  cruiseCooldown: number;
+  rearmTimer: number;
   gunCooldown: number;
   manualTargetShipId: number | null;
   currentTargetShipId: number | null;
   attackedByShipId: number | null;
   attackedTimer: number;
   aiAccum: number;
+}
+
+/** Pooled visible ballistic naval gun shell (10B). */
+export interface NavalShell {
+  readonly id: number;
+  readonly side: ShipSide;
+  readonly sourceShipId: number;
+  readonly targetShipId: number;
+  readonly damage: number;
+  active: boolean;
+  pos: Vec3;
+  prevPos: Vec3;
+  vel: Vec3;
+  age: number;
+  maxAge: number;
+}
+
+/** Friendly Large Destroyer anti-ship cruise missile (10B). */
+export interface FriendlyNavalMissile {
+  readonly id: number;
+  readonly sourceShipId: number;
+  readonly targetShipId: number;
+  readonly damage: number;
+  active: boolean;
+  pos: Vec3;
+  prevPos: Vec3;
+  dir: Vec3;
+  speed: number;
+  age: number;
+  maxAge: number;
 }
 
 /** Coarse water-only navigation grid covering [0, seaMaxX] x [0, terrain.depth]. */
@@ -355,8 +388,11 @@ export function createNavalShip(
     listAngleRad: 0,
     radarAngleDeg: (id * 47) % 360,
     turretYawDeg: 0,
+    vlsOpenTimer: 0,
     cruiseMissiles: spec.cruiseMissiles,
     maxCruiseMissiles: spec.cruiseMissiles,
+    cruiseCooldown: 1.5,
+    rearmTimer: 0,
     gunCooldown: 0,
     manualTargetShipId: null,
     currentTargetShipId: null,
@@ -481,6 +517,8 @@ export function stepNavalFleet(ships: NavalShip[], nav: WaterNavGrid, dt: number
     const spec = CONFIG.naval.ships[s.shipClass];
     s.radarAngleDeg = (s.radarAngleDeg + dt * 65) % 360;
     if (s.gunCooldown > 0) s.gunCooldown = Math.max(0, s.gunCooldown - dt);
+    if (s.cruiseCooldown > 0) s.cruiseCooldown = Math.max(0, s.cruiseCooldown - dt);
+    if (s.vlsOpenTimer > 0) s.vlsOpenTimer = Math.max(0, s.vlsOpenTimer - dt);
     if (s.attackedTimer > 0) {
       s.attackedTimer = Math.max(0, s.attackedTimer - dt);
       if (s.attackedTimer <= 0) s.attackedByShipId = null;

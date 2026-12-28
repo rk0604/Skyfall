@@ -30,6 +30,7 @@ interface ShipVisualInstance {
 
 const MAX_SMOKE_PUFFS = 60;
 const MAX_HP_BAR_BOXES = 44; // 2 boxes (bg + fill) x up to 22 ships
+const MAX_PROJECTILES = 96; // pooled visible gun shells + friendly anti-ship cruise missiles
 const MAX_LINE_VERTS = 256;
 
 /**
@@ -47,6 +48,7 @@ export class NavalView {
   private readonly unitBox: THREE.BoxGeometry;
   private readonly barMat: THREE.MeshBasicMaterial;
   private readonly barMesh: THREE.InstancedMesh;
+  private readonly projMesh: THREE.InstancedMesh;
   private readonly smokeMat: THREE.MeshBasicMaterial;
   private readonly smokeMesh: THREE.InstancedMesh;
   private readonly pathLines: THREE.LineSegments;
@@ -56,6 +58,8 @@ export class NavalView {
   private readonly dummy = new THREE.Object3D();
   private readonly col = new THREE.Color();
   private readonly proj = new THREE.Vector3();
+  private readonly camRight = new THREE.Vector3();
+  private readonly camFwd = new THREE.Vector3();
   private smokeElapsed = 0;
 
   constructor() {
@@ -66,6 +70,10 @@ export class NavalView {
     this.barMesh = new THREE.InstancedMesh(this.unitBox, this.barMat, MAX_HP_BAR_BOXES);
     this.barMesh.frustumCulled = false;
     this.barMesh.count = 0;
+
+    this.projMesh = new THREE.InstancedMesh(this.unitBox, this.barMat, MAX_PROJECTILES);
+    this.projMesh.frustumCulled = false;
+    this.projMesh.count = 0;
 
     this.smokeMat = new THREE.MeshBasicMaterial({
       color: 0xffffff,
@@ -100,7 +108,7 @@ export class NavalView {
     this.selectRing.visible = false;
     this.selectRing.frustumCulled = false;
 
-    this.group.add(this.barMesh, this.smokeMesh, this.pathLines, this.selectRing);
+    this.group.add(this.barMesh, this.projMesh, this.smokeMesh, this.pathLines, this.selectRing);
   }
 
   private getOrCreateInstance(ship: NavalShip): ShipVisualInstance {
@@ -179,9 +187,18 @@ export class NavalView {
     dtReal: number,
     cameraDistance: number,
     selectedShipId: number | null,
+    camera?: THREE.Camera,
   ): void {
-    const useLowLod = cameraDistance >= CONFIG.lod.hideSmallPropsDist;
+    const useLowLod = cameraDistance >= Math.min(1550, CONFIG.lod.hideSmallPropsDist);
     if (!world.paused) this.smokeElapsed += dtReal * 0.55;
+
+    if (camera) {
+      this.camRight.set(1, 0, 0).applyQuaternion(camera.quaternion);
+      this.camFwd.set(0, 0, -1).applyQuaternion(camera.quaternion);
+    } else {
+      this.camRight.set(1, 0, 0);
+      this.camFwd.set(0, 0, -1);
+    }
 
     // Track active ship IDs so removed/reset ships are hidden cleanly
     const seen = new Set<number>();
@@ -213,31 +230,41 @@ export class NavalView {
           inst.destroyerRig.setDestroyerState({
             radarDeg: s.radarAngleDeg,
             turretYawDeg: s.turretYawDeg,
+            vlsOpen: s.vlsOpenTimer > 0 ? 1 : 0,
           });
         } else if (inst.carrierRig) {
           inst.carrierRig.setCarrierState({ radarDeg: s.radarAngleDeg });
         }
       }
 
-      // Floating faction ID & HP bar above active ships
+      // Crisp camera-facing billboard HP bar (never looks like a floating black pole!)
       if (s.status === 'active' && barIdx + 2 <= MAX_HP_BAR_BOXES) {
-        const barW = s.shipClass === 'carrier' ? 92 : 54;
-        const barY = y + (s.shipClass === 'carrier' ? 68 : 44);
-        // Dark backing
+        const barW = s.shipClass === 'carrier' ? 76 : 44;
+        const barY = y + (s.shipClass === 'carrier' ? 66 : 42);
+        const frac = Math.max(0.06, s.hp / Math.max(1, s.maxHp));
+        const fillW = barW * frac;
+
+        // Thin dark backing facing camera
         this.dummy.position.set(x, barY, z);
-        this.dummy.rotation.set(0, 0, 0);
-        this.dummy.scale.set(barW + 4, 4.2, 4.2);
+        if (camera) this.dummy.quaternion.copy(camera.quaternion);
+        else this.dummy.rotation.set(0, 0, 0);
+        this.dummy.scale.set(barW + 3, 4.2, 0.4);
         this.dummy.updateMatrix();
         this.barMesh.setMatrixAt(barIdx, this.dummy.matrix);
         this.col.setHex(0x0f172a);
         this.barMesh.setColorAt(barIdx, this.col);
         barIdx++;
 
-        // Faction-colored health fill (cyan for friendly, crimson for enemy)
-        const frac = Math.max(0.06, s.hp / Math.max(1, s.maxHp));
-        const fillW = barW * frac;
-        this.dummy.position.set(x - (barW - fillW) * 0.5, barY + 0.3, z + 0.6);
-        this.dummy.scale.set(fillW, 3.2, 3.6);
+        // Bright faction-colored HP fill offset cleanly toward camera (zero Z-fighting!)
+        const leftShift = -(barW - fillW) * 0.5;
+        this.dummy.position.set(
+          x + this.camRight.x * leftShift - this.camFwd.x * 0.9,
+          barY + this.camRight.y * leftShift - this.camFwd.y * 0.9,
+          z + this.camRight.z * leftShift - this.camFwd.z * 0.9,
+        );
+        if (camera) this.dummy.quaternion.copy(camera.quaternion);
+        else this.dummy.rotation.set(0, 0, 0);
+        this.dummy.scale.set(fillW, 3.0, 0.4);
         this.dummy.updateMatrix();
         this.barMesh.setMatrixAt(barIdx, this.dummy.matrix);
         this.col.setHex(
@@ -309,6 +336,45 @@ export class NavalView {
     } else {
       this.selectRing.visible = false;
     }
+
+    // Pooled visible ballistic gun shells + friendly anti-ship cruise missiles (1 draw call!)
+    let projIdx = 0;
+    for (let i = 0; i < world.navalShells.length && projIdx < MAX_PROJECTILES; i++) {
+      const sh = world.navalShells[i];
+      if (!sh.active) continue;
+      const px = sh.prevPos.x + (sh.pos.x - sh.prevPos.x) * alpha;
+      const py = sh.prevPos.y + (sh.pos.y - sh.prevPos.y) * alpha;
+      const pz = sh.prevPos.z + (sh.pos.z - sh.prevPos.z) * alpha;
+      const yaw = Math.atan2(sh.vel.x, sh.vel.z);
+      this.dummy.position.set(px, py, pz);
+      this.dummy.rotation.set(0, yaw, 0);
+      this.dummy.scale.set(2.8, 2.8, 12.0);
+      this.dummy.updateMatrix();
+      this.projMesh.setMatrixAt(projIdx, this.dummy.matrix);
+      this.col.setHex(sh.side === 'friendly' ? 0xfef08a : 0xfb923c);
+      this.projMesh.setColorAt(projIdx, this.col);
+      projIdx++;
+    }
+    for (let i = 0; i < world.friendlyNavalMissiles.length && projIdx < MAX_PROJECTILES; i++) {
+      const fm = world.friendlyNavalMissiles[i];
+      if (!fm.active) continue;
+      const px = fm.prevPos.x + (fm.pos.x - fm.prevPos.x) * alpha;
+      const py = fm.prevPos.y + (fm.pos.y - fm.prevPos.y) * alpha;
+      const pz = fm.prevPos.z + (fm.pos.z - fm.prevPos.z) * alpha;
+      const yaw = Math.atan2(fm.dir.x, fm.dir.z);
+      this.dummy.position.set(px, py, pz);
+      this.dummy.rotation.set(0, yaw, 0);
+      this.dummy.scale.set(3.2, 3.2, 16.0);
+      this.dummy.updateMatrix();
+      this.projMesh.setMatrixAt(projIdx, this.dummy.matrix);
+      this.col.setHex(0x38bdf8);
+      this.projMesh.setColorAt(projIdx, this.col);
+      projIdx++;
+    }
+    this.projMesh.count = projIdx;
+    this.projMesh.visible = projIdx > 0;
+    this.projMesh.instanceMatrix.needsUpdate = true;
+    if (this.projMesh.instanceColor) this.projMesh.instanceColor.needsUpdate = true;
 
     this.barMesh.count = barIdx;
     this.barMesh.visible = barIdx > 0;

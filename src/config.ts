@@ -303,6 +303,18 @@ export const CONFIG = {
     sinkDepthM: 42,
     /** Separation buffer between warship bounding radii (meters). */
     separationBufferM: 34,
+    /** 10B Naval gun shell & Large Destroyer VLS cruise missile parameters. */
+    shellSpeed: 340,
+    shellGravity: 58,
+    shellHitRadius: 28,
+    cruiseMissileRange: 1750,
+    cruiseMissileCooldownSec: 5.5,
+    cruiseMissileDamage: 2,
+    cruiseMissileSpeed: 215,
+    cruiseMissileAlt: 42,
+    /** Distance from Coastal Port quay within which a friendly Large DD rearms its 4 cruise missiles. */
+    portRearmRadius: 360,
+    portRearmTimeSec: 8.0,
     /** Default enemy fleet composition in Setup (each adjustable 0..maxPerSide). */
     defaultEnemyCounts: {
       small: 2,

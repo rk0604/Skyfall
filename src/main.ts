@@ -1416,7 +1416,7 @@ async function bootstrap(): Promise<void> {
       blobShadows.sync(world, 1, camDist);
       cityView.sync(world.cityDistricts, camDist);
       portView.sync(world.port, 1);
-      navalView.sync(world, 1, 0, camDist, selectedShipId);
+      navalView.sync(world, 1, 0, camDist, selectedShipId, rig.camera);
       airForceView.sync(world, 1, camDist, selectedAirUnitId, null);
       cityEffects.update(world.cityDistricts, 0, true);
       renderer.render(scene, rig.camera);
@@ -2037,17 +2037,28 @@ async function bootstrap(): Promise<void> {
       });
     }
 
-    // 10A Friendly Naval Fleet Roster
+    // 10A/10B Friendly Naval Fleet Roster (HP + Large DD cruise missile load & port rearm status)
     const shipRows = world.navalShips
       .filter((s) => s.side === 'friendly' && s.status !== 'sunk')
-      .map((s) => ({
-        id: s.id,
-        label: s.callsign,
-        hp: `${s.hp}/${s.maxHp}`,
-        badge: s.status === 'sinking' ? 'SINK' : s.wpIndex < s.waypoints.length ? 'MOVE' : 'HOLD',
-        cls: s.status === 'sinking' ? 'crit' : s.hp < s.maxHp ? 'reload' : 'good',
-        selected: s.id === selectedShipId,
-      }));
+      .map((s) => {
+        const mslTag = s.maxCruiseMissiles > 0 ? ` · ${s.cruiseMissiles}/${s.maxCruiseMissiles}M` : '';
+        const badge =
+          s.status === 'sinking'
+            ? 'SINK'
+            : s.rearmTimer > 0.1
+              ? 'RARM'
+              : s.wpIndex < s.waypoints.length
+                ? 'MOVE'
+                : 'HOLD';
+        return {
+          id: s.id,
+          label: s.callsign,
+          hp: `${s.hp}/${s.maxHp}${mslTag}`,
+          badge,
+          cls: s.status === 'sinking' ? 'crit' : s.rearmTimer > 0.1 || s.hp < s.maxHp ? 'reload' : 'good',
+          selected: s.id === selectedShipId,
+        };
+      });
     const navalKey = `${world.phase}:${selectedShipId}:${shipRows.map((r) => `${r.id}:${r.hp}:${r.badge}`).join('|')}`;
     if (hudCache.navalRosterKey !== navalKey) {
       hudCache.navalRosterKey = navalKey;
@@ -2399,7 +2410,7 @@ async function bootstrap(): Promise<void> {
     blobShadows.sync(world, lastAlpha, camDist);
     cityView.sync(world.cityDistricts, camDist);
     portView.sync(world.port, lastAlpha);
-    navalView.sync(world, lastAlpha, dtReal, camDist, selectedShipId);
+    navalView.sync(world, lastAlpha, dtReal, camDist, selectedShipId, rig.camera);
     const directorActive = !benchRunner.active && cameraDirector.update(rig.camera, world, lastAlpha, dtReal);
     airForceView.sync(
       world,
