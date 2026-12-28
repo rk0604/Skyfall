@@ -136,6 +136,8 @@ async function bootstrap(): Promise<void> {
   });
 
   const world = createWorld(terrain);
+  // Testing mode: unlimited budget enabled by default in the browser (toggleable with [U]).
+  world.unlimitedBudget = true;
   const builtScene = buildScene(terrain, initialChunks);
   const { scene } = builtScene;
   const missileView = new MissileView();
@@ -573,6 +575,7 @@ async function bootstrap(): Promise<void> {
     <button class="hud-btn" id="btn-perf" type="button">[P] Perf</button>
     <button class="hud-btn" id="btn-graphics" type="button">[G] Graphics: High</button>
     <button class="hud-btn" id="btn-autofire" type="button">[T] Auto-Fire: OFF</button>
+    <button class="hud-btn active-toggle" id="btn-unlimited" type="button">[U] Unlimited $: ON</button>
   `;
   document.body.appendChild(topRightEl);
 
@@ -614,6 +617,7 @@ async function bootstrap(): Promise<void> {
   const btnPerf = topRightEl.querySelector<HTMLButtonElement>('#btn-perf')!;
   const btnGraphics = topRightEl.querySelector<HTMLButtonElement>('#btn-graphics')!;
   const btnAutoFire = topRightEl.querySelector<HTMLButtonElement>('#btn-autofire')!;
+  const btnUnlimited = topRightEl.querySelector<HTMLButtonElement>('#btn-unlimited')!;
 
   function applyGraphicsQuality(q: GraphicsQuality): void {
     graphicsQuality = q;
@@ -794,6 +798,11 @@ async function bootstrap(): Promise<void> {
 
   function toggleAutoFire(): void {
     world.autoFire = !world.autoFire;
+    updateUI();
+  }
+
+  function toggleUnlimitedBudget(): void {
+    world.unlimitedBudget = !world.unlimitedBudget;
     updateUI();
   }
 
@@ -1037,6 +1046,7 @@ async function bootstrap(): Promise<void> {
     applyGraphicsQuality(graphicsQuality === 'high' ? 'low' : 'high'),
   );
   btnAutoFire.addEventListener('click', toggleAutoFire);
+  btnUnlimited.addEventListener('click', toggleUnlimitedBudget);
 
   const perfOverlay = new PerfOverlay(params.has('perf') || params.has('bench'));
   btnPerf.addEventListener('click', () => perfOverlay.toggle());
@@ -1080,6 +1090,8 @@ async function bootstrap(): Promise<void> {
       benchRunner.start('manual');
     } else if (e.code === 'KeyT' && !e.repeat) {
       toggleAutoFire();
+    } else if (e.code === 'KeyU' && !e.repeat) {
+      toggleUnlimitedBudget();
     } else if (e.code === 'KeyC' && !e.repeat && (world.phase === 'setup' || world.phase === 'wave')) {
       toggleRoadMode();
     } else if (e.code === 'KeyX' && !e.repeat && world.phase === 'setup') {
@@ -1559,20 +1571,26 @@ async function bootstrap(): Promise<void> {
       btnAutoFire.classList.toggle('active-toggle', world.autoFire);
     }
 
+    const unlText = `[U] Unlimited $: ${world.unlimitedBudget ? 'ON' : 'OFF'}`;
+    if (btnUnlimited.textContent !== unlText) {
+      btnUnlimited.textContent = unlText;
+      btnUnlimited.classList.toggle('active-toggle', world.unlimitedBudget);
+    }
+
     if (isSetup) {
       const radarCount = world.units.filter((u) => u.type === 'radar').length;
       const roadCount = world.roadUndoStack.length;
-      const budgetKey = `${world.budget}:${world.units.length}:${radarCount}:${roadCount}`;
+      const budgetKey = `${world.budget}:${world.unlimitedBudget}:${world.units.length}:${radarCount}:${roadCount}`;
       if (hudCache.budgetKey !== budgetKey) {
         hudCache.budgetKey = budgetKey;
-        budgetPill.textContent = `$${world.budget}`;
+        budgetPill.textContent = world.unlimitedBudget ? '∞ UNLIMITED' : `$${world.budget}`;
         for (const b of radarBtns) {
           const def = getRadarDef(b.dataset.variant as RadarVariantId);
-          b.disabled = world.budget < def.cost;
+          b.disabled = !world.unlimitedBudget && world.budget < def.cost;
         }
         for (const b of launcherBtns) {
           const def = getInterceptorDef(b.dataset.variant as InterceptorVariantId);
-          b.disabled = world.budget < def.cost;
+          b.disabled = !world.unlimitedBudget && world.budget < def.cost;
         }
         btnUndo.disabled = world.units.length === 0 && roadCount === 0;
         btnStart.disabled = radarCount === 0;
@@ -1582,10 +1600,10 @@ async function bootstrap(): Promise<void> {
 
     if (isWave) {
       const counts = INTERCEPTOR_CATALOG.map((ic) => ammoRemainingByVariant(world, ic.id));
-      const waveBarKey = `${world.selectedInterceptor}:${counts.join(',')}:${world.budget}:${waveRoadMode}`;
+      const waveBarKey = `${world.selectedInterceptor}:${counts.join(',')}:${world.budget}:${world.unlimitedBudget}:${waveRoadMode}`;
       if (hudCache.waveBarKey !== waveBarKey) {
         hudCache.waveBarKey = waveBarKey;
-        waveBudgetPill.textContent = `$${world.budget}`;
+        waveBudgetPill.textContent = world.unlimitedBudget ? '∞ UNLIMITED' : `$${world.budget}`;
         btnRoadWave.classList.toggle('active', waveRoadMode);
         waveRoadTag.textContent = waveRoadMode ? 'ON' : 'OFF';
         waveIcBtns.forEach((b, idx) => {
@@ -1832,7 +1850,7 @@ async function bootstrap(): Promise<void> {
         roadAnchor,
         hoverPoint,
         roadEval,
-        roadEval ? roadEval.totalCost <= world.budget : true,
+        roadEval ? world.unlimitedBudget || roadEval.totalCost <= world.budget : true,
       );
     } else {
       roadEval = null;

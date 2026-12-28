@@ -149,6 +149,8 @@ export interface SimWorld {
   terrain: Terrain;
   phase: GamePhase;
   budget: number;
+  /** Testing sandbox flag: when true, units & roads cost $0 and ignore budget limits. */
+  unlimitedBudget: boolean;
   units: PlacedUnit[];
   nextUnitId: number;
   /** Active interceptor variant selected with keys 1-3 for manual firing. */
@@ -206,6 +208,7 @@ export function createWorld(terrain: Terrain): SimWorld {
     terrain,
     phase: 'setup',
     budget: CONFIG.economy.startingBudget,
+    unlimitedBudget: false,
     units: [],
     nextUnitId: 1,
     selectedInterceptor: 'long',
@@ -362,13 +365,14 @@ export function placeRoadSegment(
   if (world.phase !== 'setup' && world.phase !== 'wave') {
     return { ok: false, reason: 'Cannot build roads after wave ends', cost: 0, bridgeCount: 0 };
   }
-  const res = commitRoadSegment(world.roadGraph, world.terrain, ax, az, bx, bz, world.budget);
+  const availBudget = world.unlimitedBudget ? Number.MAX_SAFE_INTEGER : world.budget;
+  const res = commitRoadSegment(world.roadGraph, world.terrain, ax, az, bx, bz, availBudget);
   if (!res.ok) {
     return { ok: false, reason: res.reason, cost: 0, bridgeCount: 0 };
   }
-  world.budget -= res.cost;
+  if (!world.unlimitedBudget) world.budget -= res.cost;
   if (world.phase === 'setup') {
-    world.roadUndoStack.push({ edgeIds: res.addedEdgeIds, cost: res.cost });
+    world.roadUndoStack.push({ edgeIds: res.addedEdgeIds, cost: world.unlimitedBudget ? 0 : res.cost });
   }
   syncRoadRouteCache(world);
   return {
@@ -514,7 +518,7 @@ export function canPlaceUnit(
   if (world.phase !== 'setup') return { ok: false, reason: 'Placements locked during wave' };
 
   const cost = unitCost(type, variantId);
-  if (world.budget < cost) return { ok: false, reason: 'Not enough budget' };
+  if (!world.unlimitedBudget && world.budget < cost) return { ok: false, reason: 'Not enough budget' };
   const edgePad = Math.max(4, world.terrain.cellSize * 2);
   if (
     x < edgePad ||
@@ -600,7 +604,7 @@ export function placeUnit(
     };
     world.units.push(unit);
     world.radarCoverageVersion += 1;
-    world.budget -= def.cost;
+    if (!world.unlimitedBudget) world.budget -= def.cost;
     return unit;
   }
 
@@ -631,7 +635,7 @@ export function placeUnit(
   };
   world.units.push(unit);
   world.launcherRoutes.set(unit.id, route);
-  world.budget -= def.cost;
+  if (!world.unlimitedBudget) world.budget -= def.cost;
   return unit;
 }
 
@@ -639,7 +643,7 @@ export function undoLastUnit(world: SimWorld): PlacedUnit | null {
   if (world.phase !== 'setup' || world.units.length === 0) return null;
   const removed = world.units.pop()!;
   world.launcherRoutes.delete(removed.id);
-  world.budget += removed.cost;
+  if (!world.unlimitedBudget) world.budget += removed.cost;
   return removed;
 }
 
@@ -650,7 +654,7 @@ export function removeUnitById(world: SimWorld, unitId: number): PlacedUnit | nu
   if (idx === -1) return null;
   const [removed] = world.units.splice(idx, 1);
   world.launcherRoutes.delete(removed.id);
-  world.budget += removed.cost;
+  if (!world.unlimitedBudget) world.budget += removed.cost;
   return removed;
 }
 
