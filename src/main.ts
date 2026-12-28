@@ -10,6 +10,7 @@ import { InterceptorView } from './render/interceptorView';
 import { MinimapView } from './render/minimap';
 import { MissileView } from './render/missileView';
 import { PerfOverlay } from './render/perfOverlay';
+import { PortView } from './render/portView';
 import { RoadView } from './render/roadView';
 import { buildScene } from './render/scene';
 import { Stress9View } from './render/stress9View';
@@ -37,6 +38,7 @@ import {
   type RoadEvaluation,
 } from './sim/roads';
 import { Stress9Scenario } from './sim/stress9';
+import { workingCraneCount } from './sim/port';
 import { generateTerrain, pickTerrainRay } from './sim/terrain';
 import {
   ammoRemainingByVariant,
@@ -152,6 +154,7 @@ async function bootstrap(): Promise<void> {
   const stress9Sim = new Stress9Scenario(terrain);
   const stress9View = new Stress9View();
   const cityView = new CityView();
+  const portView = new PortView();
   const cityEffects = new CityEffectsView();
   const blobShadows = new BlobShadowView();
   scene.add(
@@ -163,6 +166,7 @@ async function bootstrap(): Promise<void> {
     facilitiesView.group,
     stress9View.group,
     cityView.group,
+    portView.group,
     cityEffects.group,
     blobShadows.mesh,
   );
@@ -684,6 +688,7 @@ async function bootstrap(): Promise<void> {
   let cityHitBannerTimer = 0;
   let seenCityHits = 0;
   let seenUnitsDestroyed = 0;
+  let seenPortPaymentId = 0;
   let seenRadarCoverageVersion = world.radarCoverageVersion;
 
   let hypersonicAlertTimer = 0;
@@ -827,6 +832,7 @@ async function bootstrap(): Promise<void> {
       seenExplosionId = 0;
       seenCityHits = 0;
       seenUnitsDestroyed = 0;
+      seenPortPaymentId = 0;
       seenRadarCoverageVersion = world.radarCoverageVersion;
       accumulator = 0;
       rebakeRadarCoverage();
@@ -1090,6 +1096,7 @@ async function bootstrap(): Promise<void> {
       interceptorView.sync(world, 1);
       blobShadows.sync(world, 1, camDist);
       cityView.sync(world.cityDistricts, camDist);
+      portView.sync(world.port, 1);
       cityEffects.update(world.cityDistricts, 0, true);
       renderer.render(scene, rig.camera);
     },
@@ -1546,12 +1553,14 @@ async function bootstrap(): Promise<void> {
           ? 'PWR SLOW'
           : 'PWR OFF';
     const rwLabel = world.airport.runwayDamaged ? 'RWY HIT' : 'AIR OK';
-    const facilitiesText = `${ppLabel} · ${rwLabel}`;
+    const cranesOk = workingCraneCount(world.port);
+    const portLabel = cranesOk > 0 ? `PRT ${cranesOk}/${world.port.cranes.length}` : 'PRT OFF';
+    const facilitiesText = `${ppLabel} · ${rwLabel} · ${portLabel}`;
     if (hudCache.facilitiesText !== facilitiesText) {
       hudCache.facilitiesText = facilitiesText;
       hudFacilities.textContent = facilitiesText;
       hudFacilities.style.color =
-        world.powerPlant.hp < world.powerPlant.maxHp || world.airport.runwayDamaged
+        world.powerPlant.hp < world.powerPlant.maxHp || world.airport.runwayDamaged || cranesOk === 0
           ? '#fbbf24'
           : '#86efac';
     }
@@ -1767,6 +1776,15 @@ async function bootstrap(): Promise<void> {
       seenUnitsDestroyed = world.unitsDestroyed;
     }
 
+    // 9C: Show port cargo unloading payment notification whenever a ship completes unloading.
+    for (const pay of world.port.recentPayments) {
+      if (pay.id <= seenPortPaymentId) continue;
+      seenPortPaymentId = pay.id;
+      if (!benchRunner.active) {
+        showToast(`+$${pay.amount} Cargo Ship #${pay.shipId} unloaded at Port!`, true);
+      }
+    }
+
     // 8C: Trigger warning flash + chirp the first time each hypersonic glider is detected on radar.
     if (world.phase === 'wave') {
       for (const m of world.missiles) {
@@ -1915,6 +1933,7 @@ async function bootstrap(): Promise<void> {
     interceptorView.sync(world, lastAlpha);
     blobShadows.sync(world, lastAlpha, camDist);
     cityView.sync(world.cityDistricts, camDist);
+    portView.sync(world.port, lastAlpha);
     cityEffects.update(world.cityDistricts, dtReal, world.paused);
     minimap?.update(world, rig, now);
     updateOddsBadge(lastAlpha);

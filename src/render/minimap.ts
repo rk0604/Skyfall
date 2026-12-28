@@ -178,6 +178,21 @@ export class MinimapView {
           : '#38bdf8';
     ctx.fillRect(ppx - 3.5, ppz - 3.5, 7, 7);
 
+    // 9C Coastal Port quay, cranes & active cargo ships
+    const pqx = CONFIG.port.quayX * sx;
+    const pqz = CONFIG.port.z * sz;
+    ctx.fillStyle = '#94a3b8';
+    ctx.fillRect(pqx - 3, pqz - 7, 5, 14);
+    for (const c of world.port.cranes) {
+      ctx.fillStyle = c.destroyed ? '#ef4444' : '#facc15';
+      ctx.fillRect(c.pos.x * sx - 1.5, c.pos.z * sz - 1.5, 3, 3);
+    }
+    for (const s of world.port.ships) {
+      if (s.phase !== 'approaching' && s.phase !== 'docked' && s.phase !== 'departing') continue;
+      ctx.fillStyle = s.phase === 'docked' ? '#4ade80' : '#fb923c';
+      ctx.fillRect(s.pos.x * sx - 2, s.pos.z * sz - 2, 4, 4);
+    }
+
     // Placed road & bridge network
     for (const edge of world.roadGraph.edges) {
       const na = getNodeById(world.roadGraph, edge.a);

@@ -86,17 +86,9 @@ export class Stress9View {
       }
     }
 
-    for (let i = 0; i < stress.cranes.length && pIdx < 16; i++) {
-      const c = stress.cranes[i];
-      this.dummy.position.set(c.x + Math.sin(c.phase) * 14, c.y + 18, c.z);
-      this.dummy.rotation.set(0, 0, 0);
-      this.dummy.scale.set(12, 36, 16);
-      this.dummy.updateMatrix();
-      this.portMesh.setMatrixAt(pIdx, this.dummy.matrix);
-      this.col.setHex(0xfacc15);
-      this.portMesh.setColorAt(pIdx, this.col);
-      pIdx++;
-    }
+    // 9C real Coastal Port (PortView) is now mounted; keep placeholder portMesh hidden.
+    this.portMesh.count = 0;
+    this.portMesh.visible = false;
 
     this.enemyJetsMesh.count = eIdx;
     this.enemyJetsMesh.instanceMatrix.needsUpdate = true;
@@ -105,10 +97,6 @@ export class Stress9View {
     this.friendlyAirMesh.count = fIdx;
     this.friendlyAirMesh.instanceMatrix.needsUpdate = true;
     if (this.friendlyAirMesh.instanceColor) this.friendlyAirMesh.instanceColor.needsUpdate = true;
-
-    this.portMesh.count = pIdx;
-    this.portMesh.instanceMatrix.needsUpdate = true;
-    if (this.portMesh.instanceColor) this.portMesh.instanceColor.needsUpdate = true;
   }
 
   dispose(): void {

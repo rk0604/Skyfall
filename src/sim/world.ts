@@ -29,6 +29,13 @@ import {
   type FriendlyAircraft,
   type PowerPlantState,
 } from './facilities';
+import {
+  createPortState,
+  damageCrane,
+  damageShip,
+  stepPort,
+  type PortState,
+} from './port';
 import { mulberry32 } from './rng';
 import {
   bridgeMidpoint,
@@ -214,6 +221,8 @@ export interface SimWorld {
   airport: AirportState;
   powerPlant: PowerPlantState;
   aircraft: FriendlyAircraft[];
+  /** 9C Coastal Port (docks, cranes, cargo ships & unloading income). */
+  port: PortState;
   score: number;
   planesLost: number;
   airportBuildingsLost: number;
@@ -232,6 +241,7 @@ export function createWorld(terrain: Terrain): SimWorld {
   const airport = createAirportState(terrain);
   const powerPlant = createPowerPlantState();
   const aircraft = createAirportFleet(terrain);
+  const port = createPortState(terrain.seed);
   return {
     terrain,
     phase: 'setup',
@@ -268,6 +278,7 @@ export function createWorld(terrain: Terrain): SimWorld {
     airport,
     powerPlant,
     aircraft,
+    port,
     score: 0,
     planesLost: 0,
     airportBuildingsLost: 0,
@@ -530,6 +541,30 @@ export function damagePowerPlant(world: SimWorld): void {
   pushExplosion(world, world.powerPlant.pos, 'city');
 }
 
+/** 9C: Damage a port gantry crane; destroying it halts unloading on that berth and deducts score. */
+export function damagePortCrane(world: SimWorld, craneId: number, damage = 1): boolean {
+  const crane = world.port.cranes.find((c) => c.id === craneId);
+  if (!crane || crane.destroyed) return false;
+  const killed = damageCrane(world.port, craneId, damage);
+  if (killed) {
+    world.score += CONFIG.scoring.craneDestroyed;
+  }
+  pushExplosion(world, crane.pos, killed ? 'city' : 'intercept');
+  return killed;
+}
+
+/** 9C: Damage a cargo ship; destroying it deducts score and cancels its unpaid delivery. */
+export function damagePortShip(world: SimWorld, shipId: number, damage = 1): boolean {
+  const ship = world.port.ships.find((s) => s.id === shipId);
+  if (!ship || ship.phase === 'destroyed' || ship.phase === 'departed') return false;
+  const killed = damageShip(world.port, shipId, damage);
+  if (killed) {
+    world.score += CONFIG.scoring.shipDestroyed;
+  }
+  pushExplosion(world, ship.pos, killed ? 'city' : 'intercept');
+  return killed;
+}
+
 /**
  * 8D: Destroy a placed radar or launcher (e.g. hit by a Launcher Hunter).
  * - Destroyed radar immediately stops tracking and bumps `radarCoverageVersion`
@@ -562,12 +597,13 @@ export function destroyPlacedUnit(world: SimWorld, unitId: number): PlacedUnit |
   return unit;
 }
 
-/** Advance airport civilian & Rafale aircraft during setup so the airfield is alive pre-wave. */
+/** Advance airport civilian & Rafale aircraft (and ambient port cranes/ships) during setup. */
 export function stepAmbientAirport(world: SimWorld, dt: number): void {
   if (world.phase !== 'setup') return;
   stepAirportFleet(world.aircraft, world.airport, world.terrain, dt, (pos) =>
     isPositionTracked(world, pos),
   );
+  stepPort(world.port, dt, world.time, false);
 }
 
 /**
@@ -746,6 +782,7 @@ export function startWave(world: SimWorld, opts: StartWaveOptions = {}): boolean
   world.airport = createAirportState(world.terrain);
   world.powerPlant = createPowerPlantState();
   world.aircraft = createAirportFleet(world.terrain);
+  world.port = createPortState(world.terrain.seed);
 
   const bridgeTargets: BridgeTargetSpec[] = getIntactBridges(world.roadGraph).map((b) => ({
     edgeId: b.id,
@@ -769,6 +806,12 @@ export function startWave(world: SimWorld, opts: StartWaveOptions = {}): boolean
     },
     targetPlane: true,
     defenceUnits,
+    portCranes: world.port.cranes.map((c) => ({ id: c.id, pos: cloneVec3(c.pos) })),
+    portHarbourPos: vec3(
+      CONFIG.port.quayX + CONFIG.port.shipDockOffsetX,
+      CONFIG.terrain.seaLevel + 8,
+      CONFIG.port.z,
+    ),
   };
 
   const waveSeed =
@@ -840,6 +883,7 @@ export function returnToSetupKeepLayout(world: SimWorld): void {
   world.airport = createAirportState(world.terrain);
   world.powerPlant = createPowerPlantState();
   world.aircraft = createAirportFleet(world.terrain);
+  world.port = createPortState(world.terrain.seed);
   world.missiles = createWave(world.terrain, [], {
     seed: world.waveSeed,
     count: world.waveMissileCount,
@@ -885,6 +929,7 @@ export function resetToSetup(world: SimWorld): void {
   world.airport = createAirportState(world.terrain);
   world.powerPlant = createPowerPlantState();
   world.aircraft = createAirportFleet(world.terrain);
+  world.port = createPortState(world.terrain.seed);
   world.missiles = createWave(world.terrain);
   world.interceptors = [];
   world.interceptorsFired = 0;
@@ -1694,6 +1739,46 @@ export function stepWorld(world: SimWorld, dt: number): void {
         }
         continue;
       }
+    } else if (m.targetKind === 'port-crane' && m.targetPortCraneId !== undefined && m.targetPos) {
+      const dCrane = distVec3(m.pos, m.targetPos);
+      if (reachedEnd || dCrane <= CONFIG.port.craneHitRadius) {
+        m.status = 'impacted';
+        m.tracked = false;
+        m.continuousTrackSec = 0;
+        if (m.def.damage > 0) {
+          damagePortCrane(world, m.targetPortCraneId, m.def.damage);
+        } else {
+          pushExplosion(world, m.pos, 'dud');
+        }
+        continue;
+      }
+    } else if (m.targetKind === 'port-ship' && m.targetPos) {
+      // Guide terminal phase onto any active ship in the harbour if present.
+      const activeShip = world.port.ships.find(
+        (s) => s.phase === 'docked' || s.phase === 'approaching' || s.phase === 'departing',
+      );
+      if (activeShip && distVec3(m.pos, activeShip.pos) <= CONFIG.port.shipHitRadius * 1.1) {
+        m.status = 'impacted';
+        m.tracked = false;
+        m.continuousTrackSec = 0;
+        if (m.def.damage > 0) {
+          damagePortShip(world, activeShip.id, m.def.damage);
+        } else {
+          pushExplosion(world, m.pos, 'dud');
+        }
+        continue;
+      }
+      if (reachedEnd) {
+        m.status = 'impacted';
+        m.tracked = false;
+        m.continuousTrackSec = 0;
+        if (activeShip && m.def.damage > 0) {
+          damagePortShip(world, activeShip.id, m.def.damage);
+        } else {
+          pushExplosion(world, m.pos, 'intercept');
+        }
+        continue;
+      }
     } else if (m.targetKind === 'plane') {
       if (reachedEnd) {
         // Missed airborne plane -> impact airport runway/apron cleanly.
@@ -1725,7 +1810,7 @@ export function stepWorld(world: SimWorld, dt: number): void {
       }
     }
 
-    // Also allow low-diving threats passing right through an active truck to destroy it.
+    // Also allow low-diving threats passing right through an active truck or coastal cargo ship to damage/destroy it.
     for (const tr of world.trucks) {
       if (tr.status !== 'en-route' && tr.status !== 'reloading' && tr.status !== 'returning') {
         continue;
@@ -1734,6 +1819,21 @@ export function stepWorld(world: SimWorld, dt: number): void {
       if (res.hit && m.def.damage > 0) {
         destroyTruck(world, tr.id);
       }
+    }
+    if (m.def.damage > 0) {
+      for (const ship of world.port.ships) {
+        if (ship.phase !== 'approaching' && ship.phase !== 'docked' && ship.phase !== 'departing') {
+          continue;
+        }
+        const sHit = sweptSphereHit(m.prevPos, m.pos, ship.prevPos, ship.pos, ship.hitRadius * 0.8);
+        if (sHit.hit) {
+          damagePortShip(world, ship.id, m.def.damage);
+          m.status = 'impacted';
+          m.tracked = false;
+          break;
+        }
+      }
+      if (m.status === 'impacted') continue;
     }
 
     const wasTracked = m.tracked;
@@ -1777,8 +1877,11 @@ export function stepWorld(world: SimWorld, dt: number): void {
     }
   }
 
-  // 2. Resupply trucks & launcher reloading (only recalculates routes on network changes).
+  // 2. Resupply trucks, launcher reloading & 9C coastal port economy.
   stepResupply(world, dt);
+  stepPort(world.port, dt, world.time, true, (ev) => {
+    world.budget += ev.amount;
+  });
 
   // 3. Automated engagement (when enabled).
   runAutoFire(world, dt);

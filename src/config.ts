@@ -215,7 +215,32 @@ export const CONFIG = {
     offlineReloadSpeedMult: 0.3,
   },
 
-  /** 7D/8D Score table (intercepts add, infrastructure, unit & civilian losses deduct). */
+  /** 9C Coastal Port (docks, moving cranes, cargo ships & unloading income). */
+  port: {
+    quayX: 3248,
+    z: 3160,
+    groundY: 8,
+    apronWidth: 96,
+    quayHalfD: 155,
+    berthsZ: [3060, 3160, 3260] as readonly number[],
+    craneMaxHp: 2,
+    craneHitRadius: 34,
+    craneTrolleySpeed: 1.65,
+    /** Max concurrent active cargo ships (approaching + docked + departing). */
+    maxActiveShips: 2,
+    initialSpawnDelaySec: 1.5,
+    spawnIntervalSec: 16.0,
+    shipSpeed: 28,
+    shipApproachX: 3920,
+    shipDockOffsetX: 54,
+    unloadDurationSec: 12.0,
+    /** Paid ONLY when unloading reaches 100%; balanced so losing port hurts but doesn't end the game. */
+    paymentPerShip: 240,
+    shipMaxHp: 2,
+    shipHitRadius: 38,
+  },
+
+  /** 7D/8D/9C Score table (intercepts add, infrastructure, unit & civilian losses deduct). */
   scoring: {
     interceptReal: 150,
     decoyWasted: -50,
@@ -227,6 +252,8 @@ export const CONFIG = {
     bridgeDestroyed: -100,
     truckDestroyed: -75,
     unitDestroyed: -180,
+    craneDestroyed: -120,
+    shipDestroyed: -180,
   },
 
   camera: {

@@ -505,6 +505,24 @@ function sampleWorld(
     h = beachH + (h - beachH) * shoreBlend;
   }
 
+  // 5b. 9C Coastal Port harbour basin (guaranteed open sea east of quay) & flat dock apron on shore.
+  const port = CONFIG.port;
+  const inPortHarbour =
+    x >= port.quayX + 10 &&
+    x <= port.quayX + 280 &&
+    Math.abs(z - port.z) <= port.quayHalfD + 36;
+  if (inPortHarbour) {
+    sampleOut.height = cfg.seaLevel;
+    sampleOut.biome = BIOME.SEA;
+    return sampleOut;
+  }
+  const portApronCx = port.quayX - port.apronWidth * 0.5 + 4;
+  const dPortApron = boxDistance(x, z, portApronCx, port.z, port.apronWidth * 0.5 + 4, port.quayHalfD);
+  if (dPortApron < 52 * s) {
+    const portBlend = smoothstep(0, 52 * s, dPortApron);
+    h = port.groundY + (h - port.groundY) * portBlend;
+  }
+
   // 6. Carve the seeded river channel from the mountains down to the eastern sea.
   const rq = queryRiver(x, z, cfg.depth, feat);
   const inRiverChannel = rq.dist <= rq.halfWidth;
@@ -571,6 +589,11 @@ function sampleWorld(
   }
   if (dPower <= 0) {
     sampleOut.height = pp.groundHeight;
+    sampleOut.biome = BIOME.POWER_PAD;
+    return sampleOut;
+  }
+  if (dPortApron <= 0) {
+    sampleOut.height = port.groundY;
     sampleOut.biome = BIOME.POWER_PAD;
     return sampleOut;
   }

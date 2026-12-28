@@ -21,7 +21,9 @@ export type MissileTargetKind =
   | 'runway'
   | 'plane'
   | 'power-plant'
-  | 'unit';
+  | 'unit'
+  | 'port-crane'
+  | 'port-ship';
 
 export interface Missile {
   readonly id: number;
@@ -42,6 +44,9 @@ export interface Missile {
   targetUnitId?: number;
   /** 8D: Human-readable label of targeted unit (shown once tracked). */
   targetUnitLabel?: string;
+  /** 9C: Optional port crane or ship ID targeted by this missile. */
+  targetPortCraneId?: number;
+  targetPortShipId?: number;
   targetPos?: Vec3;
   status: MissileStatus;
   distance: number;
@@ -394,6 +399,9 @@ export interface WaveFacilityTargets {
   readonly targetPlane?: boolean;
   /** 8D: Placed radars & launchers eligible for Launcher Hunter targeting. */
   readonly defenceUnits?: readonly UnitTargetSpec[];
+  /** 9C: Intact coastal port cranes & harbour shipping lane eligible for port strikes. */
+  readonly portCranes?: readonly { readonly id: number; readonly pos: Vec3 }[];
+  readonly portHarbourPos?: Vec3;
 }
 
 export interface WaveGenerationOptions {
@@ -456,7 +464,11 @@ export function createWave(
   let assignedBuilding = false;
   let assignedPlane = false;
   let assignedBridge = false;
+  let assignedPortCranes = 0;
+  let assignedPortShip = false;
   let huntersAssigned = 0;
+  const maxPortCraneStrikes = count >= 22 ? 2 : 1;
+  const portCranes = facilityTargets.portCranes ?? [];
 
   const steerToPoint = (base: [number, number][], tx: number, tz: number): [number, number][] => {
     const s = CONFIG.terrain.width / 1000;
@@ -487,6 +499,7 @@ export function createWave(
     let targetBuildingId: string | undefined;
     let targetUnitId: number | undefined;
     let targetUnitLabel: string | undefined;
+    let targetPortCraneId: number | undefined;
     let targetPos: Vec3 | undefined;
     let overrideTargetY: number | undefined;
 
@@ -548,6 +561,28 @@ export function createWave(
         targetPos = cloneVec3(bt.pos);
         overrideTargetY = bt.pos.y + 1.0;
         waypoints = steerToPoint(waypoints, bt.pos.x, bt.pos.z);
+      } else if (
+        assignedPortCranes < maxPortCraneStrikes &&
+        portCranes.length > 0 &&
+        (threatId === 'cruise' || threatId === 'ballistic' || threatId === 'evasive')
+      ) {
+        const craneTarget = portCranes[assignedPortCranes % portCranes.length];
+        assignedPortCranes++;
+        targetKind = 'port-crane';
+        targetPortCraneId = craneTarget.id;
+        targetPos = cloneVec3(craneTarget.pos);
+        overrideTargetY = craneTarget.pos.y + 14;
+        waypoints = steerToPoint(waypoints, craneTarget.pos.x, craneTarget.pos.z);
+      } else if (
+        !assignedPortShip &&
+        facilityTargets.portHarbourPos &&
+        (threatId === 'cruise' || threatId === 'evasive')
+      ) {
+        assignedPortShip = true;
+        targetKind = 'port-ship';
+        targetPos = cloneVec3(facilityTargets.portHarbourPos);
+        overrideTargetY = CONFIG.terrain.seaLevel + 10;
+        waypoints = steerToPoint(waypoints, targetPos.x, targetPos.z);
       }
     }
 
@@ -574,6 +609,7 @@ export function createWave(
       targetBuildingId,
       targetUnitId,
       targetUnitLabel,
+      targetPortCraneId,
       targetPos,
       status: 'pending',
       distance: 0,
