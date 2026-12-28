@@ -279,8 +279,9 @@ export class UnitIconView {
     this.mesh.setColorAt(idx, this.tmpCol);
     idx++;
 
-    // 2. All placed radars & launchers
+    // 2. All surviving placed radars & launchers
     for (const u of world.units) {
+      if (u.destroyed) continue;
       if (idx >= MAX_ICONS) break;
       const isSelected = u.id === selectedUnitId;
       const isEmptyNoRoute = u.type === 'launcher' && u.ammo === 0 && u.resupplyState === 'no-route';

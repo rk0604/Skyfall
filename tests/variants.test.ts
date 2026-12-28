@@ -28,6 +28,7 @@ describe('6B data-driven variants', () => {
       'hypersonic',
       'evasive',
       'decoy',
+      'hunter',
     ]);
     expect(INTERCEPTOR_CATALOG.map((i) => i.id)).toEqual(['short', 'long', 'high']);
   });

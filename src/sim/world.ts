@@ -15,6 +15,7 @@ import {
   sampleRoute,
   type BridgeTargetSpec,
   type Missile,
+  type UnitTargetSpec,
   type WaveFacilityTargets,
 } from './missiles';
 import {
@@ -81,6 +82,8 @@ export interface PlacedUnit {
   readonly fovDeg: number;
   ammo: number;
   readonly maxAmmo: number;
+  /** 8D: True once destroyed by a Launcher Hunter (removes radar coverage / zeroes launcher ammo). */
+  destroyed: boolean;
   /** Resupply state for launchers (7C). */
   resupplyState: LauncherResupplyState;
   assignedTruckId: number | null;
@@ -184,6 +187,13 @@ export interface SimWorld {
   score: number;
   planesLost: number;
   airportBuildingsLost: number;
+  /** 8D: Defence units destroyed by Launcher Hunters + monotonic radar coverage version. */
+  unitsDestroyed: number;
+  radarCoverageVersion: number;
+  /** 8D: Configurable incoming missile count, spawn frequency multiplier, and active wave seed. */
+  waveMissileCount: number;
+  waveSpawnRateMult: number;
+  waveSeed: number;
 }
 
 export function createWorld(terrain: Terrain): SimWorld {
@@ -229,6 +239,11 @@ export function createWorld(terrain: Terrain): SimWorld {
     score: 0,
     planesLost: 0,
     airportBuildingsLost: 0,
+    unitsDestroyed: 0,
+    radarCoverageVersion: 1,
+    waveMissileCount: CONFIG.missiles.count,
+    waveSpawnRateMult: 1.0,
+    waveSeed: CONFIG.missiles.spawnSeed,
   };
 }
 
@@ -266,7 +281,7 @@ export function syncRoadRouteCache(world: SimWorld): boolean {
   world.routeRecomputeCount += 1;
 
   for (const u of world.units) {
-    if (u.type !== 'launcher') continue;
+    if (u.type !== 'launcher' || u.destroyed) continue;
     const route = buildRouteToLauncher(world.roadGraph, world.roadTree, world.terrain, u.pos);
     world.launcherRoutes.set(u.id, route);
     u.hasRoadRoute = route !== null;
@@ -445,6 +460,38 @@ export function damagePowerPlant(world: SimWorld): void {
   pushExplosion(world, world.powerPlant.pos, 'city');
 }
 
+/**
+ * 8D: Destroy a placed radar or launcher (e.g. hit by a Launcher Hunter).
+ * - Destroyed radar immediately stops tracking and bumps `radarCoverageVersion`
+ *   so coverage shading recomputes cleanly in the Web Worker.
+ * - Destroyed launcher loses all remaining ammo and aborts any assigned resupply truck.
+ */
+export function destroyPlacedUnit(world: SimWorld, unitId: number): PlacedUnit | null {
+  const unit = world.units.find((u) => u.id === unitId);
+  if (!unit || unit.destroyed) return null;
+
+  unit.destroyed = true;
+  world.unitsDestroyed += 1;
+  world.score += CONFIG.scoring.unitDestroyed;
+  pushExplosion(world, unit.pos, 'city');
+
+  if (unit.type === 'radar') {
+    world.radarCoverageVersion += 1;
+  } else {
+    unit.ammo = 0;
+    unit.resupplyState = 'idle';
+    unit.reloadTimer = 0;
+    if (unit.assignedTruckId !== null) {
+      const tr = world.trucks.find((t) => t.id === unit.assignedTruckId);
+      if (tr && (tr.status === 'en-route' || tr.status === 'reloading')) {
+        tr.status = 'done';
+      }
+      unit.assignedTruckId = null;
+    }
+  }
+  return unit;
+}
+
 /** Advance airport civilian & Rafale aircraft during setup so the airfield is alive pre-wave. */
 export function stepAmbientAirport(world: SimWorld, dt: number): void {
   if (world.phase !== 'setup') return;
@@ -543,6 +590,7 @@ export function placeUnit(
       fovDeg: def.fovDeg,
       ammo: 0,
       maxAmmo: 0,
+      destroyed: false,
       resupplyState: 'idle',
       assignedTruckId: null,
       reloadTimer: 0,
@@ -551,6 +599,7 @@ export function placeUnit(
       estimatedTripSec: 0,
     };
     world.units.push(unit);
+    world.radarCoverageVersion += 1;
     world.budget -= def.cost;
     return unit;
   }
@@ -572,6 +621,7 @@ export function placeUnit(
     fovDeg: 360,
     ammo: def.ammoPerLauncher,
     maxAmmo: def.ammoPerLauncher,
+    destroyed: false,
     resupplyState: 'idle',
     assignedTruckId: null,
     reloadTimer: 0,
@@ -604,10 +654,24 @@ export function removeUnitById(world: SimWorld, unitId: number): PlacedUnit | nu
   return removed;
 }
 
-/** Start (or redo) the wave using the currently placed units & road network. */
-export function startWave(world: SimWorld): boolean {
+export interface StartWaveOptions {
+  /** Explicit wave seed for deterministic tests/benchmarks; omit or pass `randomizeSeed: true` for fresh randomized waves. */
+  readonly seed?: number;
+  readonly randomizeSeed?: boolean;
+}
+
+/** Start (or redo) the wave using the currently placed units, road network, and wave count/frequency settings. */
+export function startWave(world: SimWorld, opts: StartWaveOptions = {}): boolean {
   repairAllBridges(world.roadGraph);
   syncRoadRouteCache(world);
+
+  // Restore any units destroyed in a previous attempt before generating hunter targets.
+  let restoredRadar = false;
+  for (const u of world.units) {
+    if (u.destroyed && u.type === 'radar') restoredRadar = true;
+    u.destroyed = false;
+  }
+  if (restoredRadar) world.radarCoverageVersion += 1;
 
   world.airport = createAirportState(world.terrain);
   world.powerPlant = createPowerPlantState();
@@ -616,6 +680,14 @@ export function startWave(world: SimWorld): boolean {
   const bridgeTargets: BridgeTargetSpec[] = getIntactBridges(world.roadGraph).map((b) => ({
     edgeId: b.id,
     pos: bridgeMidpoint(world.roadGraph, b),
+  }));
+  const defenceUnits: UnitTargetSpec[] = world.units.map((u) => ({
+    unitId: u.id,
+    unitLabel:
+      u.type === 'radar'
+        ? `${u.radarDef?.shortName ?? 'Radar'} #${u.id}`
+        : `${u.interceptorDef?.shortName ?? 'Launcher'} #${u.id}`,
+    pos: cloneVec3(u.pos),
   }));
   const facilityTargets: WaveFacilityTargets = {
     bridges: bridgeTargets,
@@ -626,20 +698,34 @@ export function startWave(world: SimWorld): boolean {
       pos: world.airport.buildings[0].pos,
     },
     targetPlane: true,
+    defenceUnits,
   };
+
+  const waveSeed =
+    opts.seed !== undefined
+      ? opts.seed
+      : opts.randomizeSeed
+        ? Math.floor(Math.random() * 900_000) + 100_000
+        : CONFIG.missiles.spawnSeed;
 
   world.phase = 'wave';
   world.time = 0;
   world.cityHits = 0;
   world.bridgesDestroyed = 0;
   world.trucksDestroyed = 0;
+  world.unitsDestroyed = 0;
   world.score = 0;
   world.planesLost = 0;
   world.airportBuildingsLost = 0;
   world.paused = false;
   world.autoFireTimer = 0;
-  world.rng = mulberry32(CONFIG.missiles.spawnSeed + 99);
-  world.missiles = createWave(world.terrain, facilityTargets);
+  world.waveSeed = waveSeed;
+  world.rng = mulberry32(waveSeed + 99);
+  world.missiles = createWave(world.terrain, facilityTargets, {
+    seed: waveSeed,
+    count: world.waveMissileCount,
+    spawnRateMult: world.waveSpawnRateMult,
+  });
   world.interceptors = [];
   world.interceptorsFired = 0;
   world.interceptorsMissed = 0;
@@ -675,19 +761,27 @@ export function returnToSetupKeepLayout(world: SimWorld): void {
   world.cityHits = 0;
   world.bridgesDestroyed = 0;
   world.trucksDestroyed = 0;
+  world.unitsDestroyed = 0;
   world.score = 0;
   world.planesLost = 0;
   world.airportBuildingsLost = 0;
   world.airport = createAirportState(world.terrain);
   world.powerPlant = createPowerPlantState();
   world.aircraft = createAirportFleet(world.terrain);
-  world.missiles = createWave(world.terrain);
+  world.missiles = createWave(world.terrain, [], {
+    seed: world.waveSeed,
+    count: world.waveMissileCount,
+    spawnRateMult: world.waveSpawnRateMult,
+  });
   world.interceptors = [];
   world.interceptorsFired = 0;
   world.interceptorsMissed = 0;
   world.explosions = [];
   world.trucks = [];
+  let restoredRadar = false;
   for (const u of world.units) {
+    if (u.destroyed && u.type === 'radar') restoredRadar = true;
+    u.destroyed = false;
     if (u.type === 'launcher') {
       u.ammo = u.maxAmmo;
       u.resupplyState = 'idle';
@@ -696,6 +790,7 @@ export function returnToSetupKeepLayout(world: SimWorld): void {
       u.resupplyCooldown = 0;
     }
   }
+  if (restoredRadar) world.radarCoverageVersion += 1;
 }
 
 /** Reset completely back to setup phase with full budget, no units, and clean depot road graph. */
@@ -737,20 +832,20 @@ export function replaceWorldTerrain(world: SimWorld, newTerrain: Terrain): void 
   resetToSetup(world);
 }
 
-/** Total interceptors remaining across all placed launchers. */
+/** Total interceptors remaining across all surviving placed launchers. */
 export function totalAmmoRemaining(world: SimWorld): number {
   let sum = 0;
   for (const u of world.units) {
-    if (u.type === 'launcher') sum += u.ammo;
+    if (u.type === 'launcher' && !u.destroyed) sum += u.ammo;
   }
   return sum;
 }
 
-/** Interceptors remaining for a specific interceptor variant. */
+/** Interceptors remaining for a specific interceptor variant (surviving launchers only). */
 export function ammoRemainingByVariant(world: SimWorld, variantId: InterceptorVariantId): number {
   let sum = 0;
   for (const u of world.units) {
-    if (u.type === 'launcher' && u.variantId === variantId) sum += u.ammo;
+    if (u.type === 'launcher' && !u.destroyed && u.variantId === variantId) sum += u.ammo;
   }
   return sum;
 }
@@ -776,7 +871,7 @@ function evaluateRadarTracking(
   let bestReveal = 0;
 
   for (const u of world.units) {
-    if (u.type !== 'radar' || !u.radarDef) continue;
+    if (u.type !== 'radar' || u.destroyed || !u.radarDef) continue;
     if (hasRadarDetection(world.terrain, u.eyePos, pos, u.range, u.facingRad, u.fovDeg)) {
       tracked = true;
       if (u.radarDef.scanIntervalSec < bestScan) bestScan = u.radarDef.scanIntervalSec;
@@ -866,7 +961,7 @@ export function estimateHitChanceForMissile(
   let nearestAnyDistSq = Infinity;
 
   for (const u of world.units) {
-    if (u.type !== 'launcher' || u.variantId !== variantId) continue;
+    if (u.type !== 'launcher' || u.destroyed || u.variantId !== variantId) continue;
     const dx = u.eyePos.x - targetPos.x;
     const dz = u.eyePos.z - targetPos.z;
     const dSq = dx * dx + dz * dz;
@@ -953,7 +1048,7 @@ export function fireInterceptor(
   let minReactionRemaining = Infinity;
 
   for (const u of world.units) {
-    if (u.type !== 'launcher' || !u.interceptorDef) continue;
+    if (u.type !== 'launcher' || u.destroyed || !u.interceptorDef) continue;
     if (preferredVariant && u.variantId !== preferredVariant) continue;
     anyMatchingType = true;
     if (u.ammo <= 0) continue;
@@ -1148,7 +1243,7 @@ function stepResupply(world: SimWorld, dt: number): void {
 
   // 1. Check empty launchers and dispatch trucks from the depot if a cached route exists.
   for (const u of world.units) {
-    if (u.type !== 'launcher') continue;
+    if (u.type !== 'launcher' || u.destroyed) continue;
     if (u.resupplyCooldown > 0) {
       u.resupplyCooldown = Math.max(0, u.resupplyCooldown - dt);
     }
@@ -1512,6 +1607,20 @@ export function stepWorld(world: SimWorld, dt: number): void {
         }
         continue;
       }
+    } else if (m.targetKind === 'unit' && m.targetUnitId !== undefined && m.targetPos) {
+      const dUnit = distVec3(m.pos, m.targetPos);
+      if (reachedEnd || dUnit <= CONFIG.missiles.unitHitRadius) {
+        m.status = 'impacted';
+        m.tracked = false;
+        m.continuousTrackSec = 0;
+        if (m.def.damage > 0) {
+          const killed = destroyPlacedUnit(world, m.targetUnitId);
+          if (!killed) pushExplosion(world, m.pos, 'intercept');
+        } else {
+          pushExplosion(world, m.pos, 'dud');
+        }
+        continue;
+      }
     } else if (m.targetKind === 'plane') {
       if (reachedEnd) {
         // Missed airborne plane -> impact airport runway/apron cleanly.
@@ -1766,7 +1875,7 @@ export function stepWorld(world: SimWorld, dt: number): void {
     world.phase = 'won';
   }
 
-  const keepAfter = world.time - CONFIG.explosions.duration - 0.5;
+  const keepAfter = world.time - Math.max(CONFIG.explosions.duration, CONFIG.explosions.cityDuration) - 0.5;
   if (world.explosions.length > 0) {
     world.explosions = world.explosions.filter((e) => e.createdAt >= keepAfter);
   }

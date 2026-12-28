@@ -352,6 +352,18 @@ export function getThreatGeometry(modelId: string): THREE.BufferGeometry {
       b.box(0.24, 0, -1.18, 0.24, 0.24, 0.32, 0xfb923c);
       return b.build();
     }
+    if (modelId === 'threat-hunter') {
+      // 8D: Anti-radiation SEAD Launcher Hunter (charcoal/crimson fuselage, bright amber seeker dome)
+      b.box(0, 0, -0.1, 0.54, 0.54, 2.3, 0x18181b);
+      b.box(0, 0, 1.18, 0.44, 0.44, 0.45, 0xdc2626);
+      b.box(0, 0, 1.56, 0.28, 0.28, 0.36, 0xfacc15); // passive radar-homing seeker nose
+      b.box(-0.78, 0, -0.25, 0.92, 0.12, 0.65, 0xb91c1c);
+      b.box(0.78, 0, -0.25, 0.92, 0.12, 0.65, 0xb91c1c);
+      b.box(0, 0, -1.15, 1.05, 0.12, 0.42, 0xef4444);
+      b.box(0, 0, -1.15, 0.12, 1.05, 0.42, 0xef4444);
+      b.box(0, 0, -1.5, 0.36, 0.36, 0.34, 0xff6b00);
+      return b.build();
+    }
     if (modelId === 'threat-decoy') {
       // Sleek lightweight decoy glider
       b.box(0, 0, -0.1, 0.46, 0.46, 1.9, 0x52525b);

@@ -20,7 +20,8 @@ export type MissileTargetKind =
   | 'airport-building'
   | 'runway'
   | 'plane'
-  | 'power-plant';
+  | 'power-plant'
+  | 'unit';
 
 export interface Missile {
   readonly id: number;
@@ -29,7 +30,7 @@ export interface Missile {
   readonly def: ThreatDef;
   readonly spawnTime: number;
   readonly route: MissileRoute;
-  /** Target category for 7C/7D infrastructure & friendly-plane attacks. */
+  /** Target category for 7C/7D/8D infrastructure, friendly-plane, and defence-unit attacks. */
   targetKind: MissileTargetKind;
   /** Optional bridge edge ID targeted by this missile. */
   targetBridgeId?: number;
@@ -37,6 +38,10 @@ export interface Missile {
   targetBuildingId?: string;
   /** Optional friendly aircraft ID hunted by this missile. */
   targetAircraftId?: number;
+  /** 8D: Optional placed radar/launcher ID targeted by a Launcher Hunter. */
+  targetUnitId?: number;
+  /** 8D: Human-readable label of targeted unit (shown once tracked). */
+  targetUnitLabel?: string;
   targetPos?: Vec3;
   status: MissileStatus;
   distance: number;
@@ -375,26 +380,44 @@ export interface BridgeTargetSpec {
   readonly pos: Vec3;
 }
 
+export interface UnitTargetSpec {
+  readonly unitId: number;
+  readonly unitLabel: string;
+  readonly pos: Vec3;
+}
+
 export interface WaveFacilityTargets {
   readonly bridges?: readonly BridgeTargetSpec[];
   readonly powerPlantPos?: Vec3;
   readonly runwayPos?: Vec3;
   readonly airportBuilding?: { readonly id: string; readonly pos: Vec3 };
   readonly targetPlane?: boolean;
+  /** 8D: Placed radars & launchers eligible for Launcher Hunter targeting. */
+  readonly defenceUnits?: readonly UnitTargetSpec[];
 }
 
-/** Create the deterministic wave of threats from catalog definitions (targeting city, airport, power plant, planes & bridges). */
+export interface WaveGenerationOptions {
+  readonly seed?: number;
+  readonly count?: number;
+  readonly spawnRateMult?: number;
+}
+
+/** Create a seeded wave of threats (supports randomized seeds, custom wave count, spawn rate & 8D launcher hunters). */
 export function createWave(
   terrain?: Terrain,
   targets: readonly BridgeTargetSpec[] | WaveFacilityTargets = [],
+  options: WaveGenerationOptions = {},
 ): Missile[] {
   const facilityTargets: WaveFacilityTargets = Array.isArray(targets)
     ? { bridges: targets as readonly BridgeTargetSpec[] }
     : (targets as WaveFacilityTargets);
   const bridgeTargets = facilityTargets.bridges ?? [];
+  const defenceUnits = facilityTargets.defenceUnits ?? [];
 
-  const rand = mulberry32(CONFIG.missiles.spawnSeed);
-  const count = CONFIG.missiles.count;
+  const seed = options.seed ?? CONFIG.missiles.spawnSeed;
+  const rand = mulberry32(seed);
+  const count = Math.max(1, Math.round(options.count ?? CONFIG.missiles.count));
+  const rateMult = Math.max(0.25, options.spawnRateMult ?? 1.0);
   const routes2D = buildWaypointsForTerrain(terrain);
 
   const routeOrder = Array.from({ length: routes2D.length }, (_, i) => i);
@@ -409,6 +432,23 @@ export function createWave(
     [threatOrder[i], threatOrder[j]] = [threatOrder[j], threatOrder[i]];
   }
 
+  // 8D: Cap launcher hunters so one wave can never wipe out every defence unit!
+  const maxHunters =
+    defenceUnits.length >= 2
+      ? Math.min(
+          CONFIG.missiles.maxHuntersPerWave,
+          Math.max(1, Math.floor(defenceUnits.length * CONFIG.missiles.maxHunterUnitFraction)),
+        )
+      : 0;
+  const shuffledUnits = [...defenceUnits];
+  for (let i = shuffledUnits.length - 1; i > 0; i--) {
+    const j = Math.floor(rand() * (i + 1));
+    [shuffledUnits[i], shuffledUnits[j]] = [shuffledUnits[j], shuffledUnits[i]];
+  }
+
+  // Scale hypersonic cap gently for larger custom waves while keeping them rare (1-2 max).
+  const maxHypersonics = count >= 28 ? Math.min(2, CONFIG.missiles.maxHypersonicPerWave + 1) : CONFIG.missiles.maxHypersonicPerWave;
+
   const missiles: Missile[] = [];
   let spawnTime: number = CONFIG.missiles.firstSpawnDelay;
   let assignedPower = false;
@@ -416,42 +456,63 @@ export function createWave(
   let assignedBuilding = false;
   let assignedPlane = false;
   let assignedBridge = false;
+  let huntersAssigned = 0;
 
-    const steerToPoint = (base: [number, number][], tx: number, tz: number): [number, number][] => {
-      const s = CONFIG.terrain.width / 1000;
-      return [
-        base[0],
-        base[1],
-        base[2],
-        [(base[2][0] + tx) * 0.5, Math.min(tz - 90 * s, (base[2][1] + tz) * 0.5)],
-        [tx, tz],
-      ];
-    };
+  const steerToPoint = (base: [number, number][], tx: number, tz: number): [number, number][] => {
+    const s = CONFIG.terrain.width / 1000;
+    return [
+      base[0],
+      base[1],
+      base[2],
+      [(base[2][0] + tx) * 0.5, Math.min(tz - 90 * s, (base[2][1] + tz) * 0.5)],
+      [tx, tz],
+    ];
+  };
 
   let hypersonicCount = 0;
   for (let i = 0; i < count; i++) {
     const routeIndex = routeOrder[i % routeOrder.length];
     let threatId = threatOrder[i];
     if (threatId === 'hypersonic') {
-      if (hypersonicCount >= CONFIG.missiles.maxHypersonicPerWave) {
+      if (hypersonicCount >= maxHypersonics) {
         threatId = 'cruise';
       } else {
         hypersonicCount++;
       }
     }
-    const def = getThreatDef(threatId);
-    const phaseOffset = rand() * Math.PI * 2;
 
     let waypoints = routes2D[routeIndex];
     let targetKind: MissileTargetKind = 'city';
     let targetBridgeId: number | undefined;
     let targetBuildingId: string | undefined;
+    let targetUnitId: number | undefined;
+    let targetUnitLabel: string | undefined;
     let targetPos: Vec3 | undefined;
     let overrideTargetY: number | undefined;
 
-    // Keep the majority of warheads (6-7+) aimed at the city (and keep hypersonic gliders on
-    // high-speed city-strike glide corridors) while routing 1 each at facilities & bridges.
-    if (!def.isDecoy && !def.isHypersonic && i >= 2) {
+    // 8D: Assign capped Launcher Hunters to target placed radars & launchers.
+    if (
+      huntersAssigned < maxHunters &&
+      threatId !== 'hypersonic' &&
+      threatId !== 'decoy' &&
+      i >= 3
+    ) {
+      const targetUnit = shuffledUnits[huntersAssigned++];
+      threatId = 'hunter';
+      targetKind = 'unit';
+      targetUnitId = targetUnit.unitId;
+      targetUnitLabel = targetUnit.unitLabel;
+      targetPos = cloneVec3(targetUnit.pos);
+      overrideTargetY = targetUnit.pos.y + 6;
+      waypoints = steerToPoint(waypoints, targetUnit.pos.x, targetUnit.pos.z);
+    }
+
+    const def = getThreatDef(threatId);
+    const phaseOffset = rand() * Math.PI * 2;
+
+    // Keep the majority of warheads aimed at the city (and keep hypersonics on city-strike lanes)
+    // while routing 1 each at facilities & bridges.
+    if (targetKind === 'city' && !def.isDecoy && !def.isHypersonic && !def.isHunter && i >= 2) {
       if (!assignedPower && facilityTargets.powerPlantPos && (threatId === 'cruise' || threatId === 'hypersonic')) {
         assignedPower = true;
         targetKind = 'power-plant';
@@ -503,6 +564,8 @@ export function createWave(
       targetKind,
       targetBridgeId,
       targetBuildingId,
+      targetUnitId,
+      targetUnitLabel,
       targetPos,
       status: 'pending',
       distance: 0,
@@ -528,10 +591,10 @@ export function createWave(
       history: [cloneVec3(start.pos)],
     });
 
-    const gap =
+    const rawGap =
       CONFIG.missiles.spawnIntervalMin +
       rand() * (CONFIG.missiles.spawnIntervalMax - CONFIG.missiles.spawnIntervalMin);
-    spawnTime += gap;
+    spawnTime += rawGap / rateMult;
   }
 
   return missiles;

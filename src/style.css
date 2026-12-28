@@ -436,18 +436,21 @@ body {
   background: rgba(22, 163, 74, 0.94);
 }
 
-/* Red edge flash on city hit */
+/* Red edge flash on city hit (dramatic but never blocks the center playfield) */
 .damage-flash {
   position: fixed;
   inset: 0;
   pointer-events: none;
-  box-shadow: inset 0 0 90px 28px rgba(239, 68, 68, 0.55);
+  z-index: 43;
+  box-shadow: inset 0 0 165px 52px rgba(220, 38, 38, 0.78),
+    inset 0 0 42px 10px rgba(239, 68, 68, 0.65);
   opacity: 0;
-  transition: opacity 220ms ease-out;
+  transition: opacity 420ms ease-out;
 }
 
 .damage-flash.visible {
   opacity: 1;
+  transition: opacity 70ms ease-in;
 }
 
 /* Bottom-right unit / missile inspector (sits cleanly above minimap) */
@@ -949,4 +952,65 @@ body {
 .hypersonic-banner.visible {
   opacity: 1;
   transform: translateX(-50%) translateY(0);
+}
+
+/* Non-blocking City Impact alert banner */
+.city-hit-banner {
+  position: fixed;
+  left: 50%;
+  top: 16px;
+  transform: translateX(-50%) translateY(-10px);
+  padding: 9px 20px;
+  border-radius: 9px;
+  background: linear-gradient(90deg, rgba(127, 29, 29, 0.95), rgba(185, 28, 28, 0.95));
+  border: 1.5px solid rgba(252, 165, 165, 0.9);
+  color: #fef2f2;
+  font-size: 14px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  box-shadow: 0 10px 30px rgba(220, 38, 38, 0.55);
+  pointer-events: none;
+  opacity: 0;
+  z-index: 48;
+  transition: opacity 140ms ease, transform 140ms ease;
+}
+
+.city-hit-banner.visible {
+  opacity: 1;
+  transform: translateX(-50%) translateY(0);
+}
+
+/* Setup Wave Controls (Missiles count & spawn frequency) */
+.wave-opt-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.wave-opt-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+}
+
+.wave-opt-label {
+  color: #cbd5e1;
+}
+
+.wave-opt-ctrl {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.wave-opt-ctrl strong {
+  min-width: 34px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  color: #f8fafc;
 }

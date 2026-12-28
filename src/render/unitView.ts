@@ -298,6 +298,7 @@ export class UnitView {
     for (const m of this.ringMats.values()) m.opacity = ringOpacity;
 
     for (const u of world.units) {
+      if (u.destroyed) continue;
       activeIds.add(u.id);
       let vis = this.visuals.get(u.id);
       if (!vis) {

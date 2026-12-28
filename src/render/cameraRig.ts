@@ -76,7 +76,7 @@ export class CameraRig {
 
   /** Trigger a short decaying camera shake (e.g. on explosion or city impact). */
   addShake(intensity: number): void {
-    this.shakeMag = Math.min(4.0, Math.max(this.shakeMag, intensity));
+    this.shakeMag = Math.min(14.0, Math.max(this.shakeMag, intensity));
   }
 
   /** Current camera orbit distance (meters) used for LOD transitions. */

@@ -199,7 +199,7 @@ async function bootstrap(): Promise<void> {
 
   function rebakeRadarCoverage(): void {
     const radars: CoverageRadarInput[] = world.units
-      .filter((u) => u.type === 'radar')
+      .filter((u) => u.type === 'radar' && !u.destroyed)
       .map((u) => ({
         eyePos: u.eyePos,
         range: u.range,
@@ -257,6 +257,7 @@ async function bootstrap(): Promise<void> {
     const yOffset = rig.getDistance() >= CONFIG.lod.unitIconDist ? 18 : 6;
 
     for (const u of world.units) {
+      if (u.destroyed) continue;
       projVec.set(u.pos.x, u.pos.y + yOffset, u.pos.z).project(rig.camera);
       if (projVec.z > 1) continue;
       const sx = rect.left + (projVec.x * 0.5 + 0.5) * rect.width;
@@ -434,9 +435,11 @@ async function bootstrap(): Promise<void> {
   document.body.appendChild(damageFlashEl);
   let damageFlashTimer = 0;
   function triggerDamageFlash(): void {
+    damageFlashEl.classList.remove('visible');
+    void damageFlashEl.offsetWidth;
     damageFlashEl.classList.add('visible');
     window.clearTimeout(damageFlashTimer);
-    damageFlashTimer = window.setTimeout(() => damageFlashEl.classList.remove('visible'), 280);
+    damageFlashTimer = window.setTimeout(() => damageFlashEl.classList.remove('visible'), 780);
   }
 
   // ============================================================================
@@ -501,6 +504,26 @@ async function bootstrap(): Promise<void> {
       <div class="biome-legend">${CONFIG.terrain.width}×${CONFIG.terrain.depth} m · ${CONFIG.terrain.cellSize} m blocks · 64 LOD chunks</div>
       <button class="side-tool-btn" id="btn-select" type="button"><span>[0] Select / Inspect</span></button>
       <button class="side-tool-btn road-tool-btn" id="btn-road-setup" type="button"><span>[C] Road / Bridge</span><span class="price-tag">$${CONFIG.roads.roadCostPerMeter}/m</span></button>
+
+      <div class="group-heading"><span>Wave Settings (Random)</span></div>
+      <div class="wave-opt-grid">
+        <div class="wave-opt-row">
+          <span class="wave-opt-label">Missiles</span>
+          <div class="wave-opt-ctrl">
+            <button class="mini-btn" id="btn-wave-count-dec" type="button">−</button>
+            <strong id="wave-count-val">${CONFIG.missiles.count}</strong>
+            <button class="mini-btn" id="btn-wave-count-inc" type="button">+</button>
+          </div>
+        </div>
+        <div class="wave-opt-row">
+          <span class="wave-opt-label">Frequency</span>
+          <div class="wave-opt-ctrl">
+            <button class="mini-btn" id="btn-wave-rate-dec" type="button">−</button>
+            <strong id="wave-rate-val">1.0×</strong>
+            <button class="mini-btn" id="btn-wave-rate-inc" type="button">+</button>
+          </div>
+        </div>
+      </div>
 
       <div class="group-heading">
         <span>Radars</span>
@@ -571,6 +594,12 @@ async function bootstrap(): Promise<void> {
   const waveRoadTag = sidebarEl.querySelector<HTMLSpanElement>('#wave-road-tag')!;
   const launcherStatusList = sidebarEl.querySelector<HTMLDivElement>('#launcher-status-list')!;
   const btnRotateRadar = sidebarEl.querySelector<HTMLButtonElement>('#btn-rotate-radar')!;
+  const btnWaveCountDec = sidebarEl.querySelector<HTMLButtonElement>('#btn-wave-count-dec')!;
+  const btnWaveCountInc = sidebarEl.querySelector<HTMLButtonElement>('#btn-wave-count-inc')!;
+  const waveCountValEl = sidebarEl.querySelector<HTMLElement>('#wave-count-val')!;
+  const btnWaveRateDec = sidebarEl.querySelector<HTMLButtonElement>('#btn-wave-rate-dec')!;
+  const btnWaveRateInc = sidebarEl.querySelector<HTMLButtonElement>('#btn-wave-rate-inc')!;
+  const waveRateValEl = sidebarEl.querySelector<HTMLElement>('#wave-rate-val')!;
   const btnUndo = sidebarEl.querySelector<HTMLButtonElement>('#btn-undo')!;
   const btnStart = sidebarEl.querySelector<HTMLButtonElement>('#btn-start')!;
   const btnRedoWave = sidebarEl.querySelector<HTMLButtonElement>('#btn-redo-wave')!;
@@ -634,9 +663,70 @@ async function bootstrap(): Promise<void> {
   hypersonicBannerEl.textContent = '⚠ HYPERSONIC GLIDER DETECTED — HIGH SPEED INBOUND';
   document.body.appendChild(hypersonicBannerEl);
 
+  // Non-blocking top-center City Impact alert banner + deep impact thump sound.
+  const cityHitBannerEl = document.createElement('div');
+  cityHitBannerEl.className = 'city-hit-banner';
+  document.body.appendChild(cityHitBannerEl);
+  let cityHitBannerTimer = 0;
+  let seenCityHits = 0;
+  let seenUnitsDestroyed = 0;
+  let seenRadarCoverageVersion = world.radarCoverageVersion;
+
   let hypersonicAlertTimer = 0;
   const alertedHypersonicIds = new Set<number>();
   let alertAudioCtx: AudioContext | null = null;
+
+  function playCityHitImpactAudio(): void {
+    try {
+      const AudioCtor =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (!AudioCtor) return;
+      if (!alertAudioCtx) alertAudioCtx = new AudioCtor();
+      if (alertAudioCtx.state === 'suspended') void alertAudioCtx.resume();
+      const now = alertAudioCtx.currentTime;
+      // Deep impact boom
+      const boom = alertAudioCtx.createOscillator();
+      const boomGain = alertAudioCtx.createGain();
+      boom.type = 'triangle';
+      boom.frequency.setValueAtTime(115, now);
+      boom.frequency.exponentialRampToValueAtTime(34, now + 0.45);
+      boomGain.gain.setValueAtTime(0.16, now);
+      boomGain.gain.exponentialRampToValueAtTime(0.001, now + 0.48);
+      boom.connect(boomGain);
+      boomGain.connect(alertAudioCtx.destination);
+      boom.start(now);
+      boom.stop(now + 0.5);
+      // Urgent alert klaxon pulse
+      const alarm = alertAudioCtx.createOscillator();
+      const alarmGain = alertAudioCtx.createGain();
+      alarm.type = 'sawtooth';
+      alarm.frequency.setValueAtTime(420, now + 0.06);
+      alarm.frequency.setValueAtTime(310, now + 0.22);
+      alarmGain.gain.setValueAtTime(0.06, now + 0.06);
+      alarmGain.gain.exponentialRampToValueAtTime(0.001, now + 0.44);
+      alarm.connect(alarmGain);
+      alarmGain.connect(alertAudioCtx.destination);
+      alarm.start(now + 0.06);
+      alarm.stop(now + 0.46);
+    } catch {
+      // Optional audio
+    }
+  }
+
+  function triggerCityHitAlert(hpLeft: number): void {
+    const maxHp = CONFIG.city.maxHealth;
+    cityHitBannerEl.textContent =
+      hpLeft > 0
+        ? `⚠ CITY IMPACT! INTEGRITY ${hpLeft} / ${maxHp}`
+        : `⚠ CITY DESTROYED — 0 / ${maxHp}`;
+    cityHitBannerEl.classList.add('visible');
+    playCityHitImpactAudio();
+    window.clearTimeout(cityHitBannerTimer);
+    cityHitBannerTimer = window.setTimeout(() => {
+      cityHitBannerEl.classList.remove('visible');
+    }, 2400);
+  }
 
   function playHypersonicWarningChirp(): void {
     try {
@@ -707,8 +797,8 @@ async function bootstrap(): Promise<void> {
     updateUI();
   }
 
-  function beginWave(): void {
-    if (startWave(world)) {
+  function beginWave(deterministic = false): void {
+    if (startWave(world, deterministic ? { seed: CONFIG.missiles.spawnSeed } : { randomizeSeed: true })) {
       waveRoadMode = false;
       roadAnchor = null;
       roadEval = null;
@@ -716,6 +806,9 @@ async function bootstrap(): Promise<void> {
       hoveredMissileId = null;
       hoveredPopup = null;
       seenExplosionId = 0;
+      seenCityHits = 0;
+      seenUnitsDestroyed = 0;
+      seenRadarCoverageVersion = world.radarCoverageVersion;
       accumulator = 0;
       rebakeRadarCoverage();
       updateUI();
@@ -906,12 +999,37 @@ async function bootstrap(): Promise<void> {
   }
 
   btnUndo.addEventListener('click', handleSetupUndo);
+  let waveCountIdx = 0;
+  let waveRateIdx = 0;
+  const syncWaveControls = () => {
+    world.waveMissileCount = CONFIG.missiles.waveCountOptions[waveCountIdx];
+    world.waveSpawnRateMult = CONFIG.missiles.spawnRateOptions[waveRateIdx];
+    waveCountValEl.textContent = String(world.waveMissileCount);
+    waveRateValEl.textContent = `${world.waveSpawnRateMult.toFixed(1)}×`;
+    updateUI();
+  };
+  btnWaveCountDec.addEventListener('click', () => {
+    waveCountIdx = Math.max(0, waveCountIdx - 1);
+    syncWaveControls();
+  });
+  btnWaveCountInc.addEventListener('click', () => {
+    waveCountIdx = Math.min(CONFIG.missiles.waveCountOptions.length - 1, waveCountIdx + 1);
+    syncWaveControls();
+  });
+  btnWaveRateDec.addEventListener('click', () => {
+    waveRateIdx = Math.max(0, waveRateIdx - 1);
+    syncWaveControls();
+  });
+  btnWaveRateInc.addEventListener('click', () => {
+    waveRateIdx = Math.min(CONFIG.missiles.spawnRateOptions.length - 1, waveRateIdx + 1);
+    syncWaveControls();
+  });
   btnNewMap.addEventListener('click', () => void regenerateMap());
-  btnStart.addEventListener('click', beginWave);
-  btnRedoWave.addEventListener('click', beginWave);
+  btnStart.addEventListener('click', () => beginWave(false));
+  btnRedoWave.addEventListener('click', () => beginWave(false));
   btnEditSetup.addEventListener('click', editCurrentSetup);
   btnFullReset.addEventListener('click', fullRestart);
-  btnReplayLayout.addEventListener('click', beginWave);
+  btnReplayLayout.addEventListener('click', () => beginWave(false));
   btnEditFromOutcome.addEventListener('click', editCurrentSetup);
   btnNewSetup.addEventListener('click', fullRestart);
 
@@ -934,7 +1052,7 @@ async function bootstrap(): Promise<void> {
     rig,
     renderer,
     overlay: perfOverlay,
-    beginWave,
+    beginWave: () => beginWave(true),
     fullRestart,
     syncViews: () => {
       const camDist = rig.getDistance();
@@ -1165,15 +1283,21 @@ async function bootstrap(): Promise<void> {
                 : 'Scanning...'
             }</span></div>`
           : '';
+      const hunterTargetRow =
+        hoveredMissile.targetKind === 'unit' && hoveredMissile.targetUnitLabel
+          ? `<div class="inspector-row"><span>Aiming At</span><span style="color:#f87171;font-weight:700">${hoveredMissile.targetUnitLabel}</span></div>`
+          : '';
       const foot = hoveredMissile.revealedDecoy
         ? 'Confirmed decoy · Save your interceptors'
         : !rx.ready
           ? `Waiting for [${icName}] lock (${rx.remaining.toFixed(1)}s) · Est. ${oddsPct}% hit`
-          : hoveredMissile.dodgesRevealed && hoveredMissile.dodgesRemaining > 0
-            ? `Evasive! Est. ${oddsPct}% hit · Fire two staggered shots`
-            : `Click to fire [${icName}] · Est. ${oddsPct}% hit`;
+          : hoveredMissile.targetKind === 'unit' && hoveredMissile.targetUnitLabel
+            ? `Targeting ${hoveredMissile.targetUnitLabel}! Est. ${oddsPct}% hit`
+            : hoveredMissile.dodgesRevealed && hoveredMissile.dodgesRemaining > 0
+              ? `Evasive! Est. ${oddsPct}% hit · Fire two staggered shots`
+              : `Click to fire [${icName}] · Est. ${oddsPct}% hit`;
 
-      const key = `m:${hoveredMissile.id}:${hoveredMissile.revealedDecoy}:${hoveredMissile.dodgesRevealed}:${hoveredMissile.dodgesRemaining}:${hoveredMissile.speed.toFixed(1)}:${hoveredMissile.reportedPos.y.toFixed(0)}:${distCity.toFixed(0)}:${icName}:${rx.ready}:${rx.remaining.toFixed(1)}:${oddsLabel}`;
+      const key = `m:${hoveredMissile.id}:${hoveredMissile.revealedDecoy}:${hoveredMissile.dodgesRevealed}:${hoveredMissile.dodgesRemaining}:${hoveredMissile.speed.toFixed(1)}:${hoveredMissile.reportedPos.y.toFixed(0)}:${distCity.toFixed(0)}:${icName}:${rx.ready}:${rx.remaining.toFixed(1)}:${oddsLabel}:${hoveredMissile.targetUnitLabel ?? ''}`;
       if (key === prevInspectorKey) return;
       prevInspectorKey = key;
       inspectorEl.classList.remove('interactive');
@@ -1182,6 +1306,7 @@ async function bootstrap(): Promise<void> {
         <div class="inspector-row"><span>Speed</span><span>${hoveredMissile.speed.toFixed(1)} m/s</span></div>
         <div class="inspector-row"><span>Altitude</span><span>${hoveredMissile.reportedPos.y.toFixed(1)} m</span></div>
         <div class="inspector-row"><span>To City</span><span>${distCity.toFixed(0)} m</span></div>
+        ${hunterTargetRow}
         <div class="inspector-row"><span>[${icName}] Lock</span><span style="color:${rx.ready ? '#4ade80' : '#fbbf24'}">${lockText}</span></div>
         <div class="inspector-row"><span>Est. Hit Odds</span><span style="color:${oddsCol};font-weight:700">${oddsLabel}</span></div>
         ${dodgeRow}
@@ -1363,7 +1488,7 @@ async function bootstrap(): Promise<void> {
       (m) => m.status === 'flying' && m.tracked && !m.revealedDecoy,
     ).length;
     const missilesText =
-      isWave && tracked > 0 ? `${remaining} (${tracked}👁)` : `${remaining} / ${CONFIG.missiles.count}`;
+      isWave && tracked > 0 ? `${remaining} (${tracked}👁)` : `${remaining} / ${world.waveMissileCount}`;
     if (hudCache.missilesText !== missilesText) {
       hudCache.missilesText = missilesText;
       hudMissiles.textContent = missilesText;
@@ -1573,6 +1698,29 @@ async function bootstrap(): Promise<void> {
       }
     } else if (world.interceptorsMissed < seenMissCount) {
       seenMissCount = world.interceptorsMissed;
+    }
+
+    if (world.cityHits > seenCityHits) {
+      seenCityHits = world.cityHits;
+      if (!benchRunner.active) {
+        triggerCityHitAlert(cityHealth(world));
+      }
+    } else if (world.cityHits < seenCityHits) {
+      seenCityHits = world.cityHits;
+    }
+
+    // 8D: Recompute radar coverage immediately whenever a radar is destroyed mid-wave!
+    if (world.radarCoverageVersion !== seenRadarCoverageVersion) {
+      seenRadarCoverageVersion = world.radarCoverageVersion;
+      rebakeRadarCoverage();
+    }
+    if (world.unitsDestroyed > seenUnitsDestroyed) {
+      seenUnitsDestroyed = world.unitsDestroyed;
+      if (!benchRunner.active) {
+        showToast('⚠ Defence unit destroyed by Launcher Hunter!');
+      }
+    } else if (world.unitsDestroyed < seenUnitsDestroyed) {
+      seenUnitsDestroyed = world.unitsDestroyed;
     }
 
     // 8C: Trigger warning flash + chirp the first time each hypersonic glider is detected on radar.

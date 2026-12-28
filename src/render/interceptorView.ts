@@ -25,9 +25,9 @@ interface DebrisPreset {
 
 const IC = CONFIG.interceptors;
 const EX = CONFIG.explosions;
-const IC_POOL_SIZE = 24;
+const IC_POOL_SIZE = 36;
 const MAX_PLUME_CUBES = IC_POOL_SIZE * 14;
-const MAX_EXPLOSIONS = 16;
+const MAX_EXPLOSIONS = 32;
 const MAX_DEBRIS = MAX_EXPLOSIONS * EX.particleCount;
 
 const PALETTES: Record<ExplosionKind, THREE.Color[]> = {
@@ -225,15 +225,16 @@ export class InterceptorView {
     let debrisCount = 0;
 
     for (const ex of world.explosions) {
+      const dur = ex.kind === 'city' ? EX.cityDuration : EX.duration;
       const age = world.time - ex.createdAt;
-      if (age < 0 || age > EX.duration) continue;
+      if (age < 0 || age > dur) continue;
 
-      const t = age / EX.duration;
+      const t = age / dur;
       const easeOut = 1 - (1 - t) * (1 - t);
 
-      if (t < 0.5 && flashCount < MAX_EXPLOSIONS) {
-        const maxFlash = ex.kind === 'city' ? 14.0 : ex.kind === 'intercept' ? 10.5 : 5.0;
-        const flashScale = (1.6 + maxFlash * Math.min(1, t * 2.4)) * (1 - t * 1.9);
+      if (t < 0.65 && flashCount < MAX_EXPLOSIONS) {
+        const maxFlash = ex.kind === 'city' ? 68.0 : ex.kind === 'intercept' ? 18.0 : 8.0;
+        const flashScale = (2.4 + maxFlash * Math.min(1, t * 2.2)) * Math.max(0, 1 - t * 1.48);
         if (flashScale > 0.1) {
           this.dummy.position.set(ex.pos.x, ex.pos.y, ex.pos.z);
           this.dummy.rotation.set(0, 0, 0);
@@ -248,8 +249,8 @@ export class InterceptorView {
       const template = DEBRIS_TEMPLATES[ex.id % DEBRIS_TEMPLATES.length];
       const palette = PALETTES[ex.kind];
       const count = ex.kind === 'dud' ? Math.floor(EX.particleCount / 2) : EX.particleCount;
-      const speedScale = ex.kind === 'city' ? 28 : ex.kind === 'intercept' ? 23 : 11;
-      const sizeMult = ex.kind === 'city' ? 2.8 : 2.2;
+      const speedScale = ex.kind === 'city' ? 115 : ex.kind === 'intercept' ? 42 : 16;
+      const sizeMult = ex.kind === 'city' ? 7.8 : 3.2;
 
       for (let i = 0; i < count && debrisCount < MAX_DEBRIS; i++) {
         const p = template[i];

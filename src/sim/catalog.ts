@@ -37,6 +37,8 @@ export interface ThreatDef {
   readonly isDecoy: boolean;
   /** True for Avangard-inspired hypersonic boost-glide threats (bright plasma trail + warning alert, 8C). */
   readonly isHypersonic: boolean;
+  /** True for SEAD launcher/radar hunter threats (8D). */
+  readonly isHunter: boolean;
   readonly revealTrackTime: number;
   /** Number of evasive sideways jinks (0 for non-evasive threats). */
   readonly maxDodges: number;

@@ -14,13 +14,15 @@ interface MissileSlot {
   readonly lockRing: THREE.Line;
   readonly lockRingGeom: THREE.BufferGeometry;
   readonly lockRingMat: THREE.LineBasicMaterial;
+  readonly hunterLine: THREE.Line;
+  readonly hunterLinePositions: Float32Array;
   readonly dodgePips: THREE.Mesh[];
   currentModelId: string;
   isPlasmaTrail: boolean;
 }
 
 const M = CONFIG.missiles;
-const POOL_SIZE = 16;
+const POOL_SIZE = 42;
 const MAX_DODGE_PIPS = 2;
 const LOCK_RING_SEGS = 28;
 const LOCK_RING_RADIUS = 13.5;
@@ -83,6 +85,7 @@ export class MissileView {
   private readonly dodgePipMat: THREE.MeshBasicMaterial;
   private readonly trailMat: THREE.LineBasicMaterial;
   private readonly plasmaTrailMat: THREE.LineBasicMaterial;
+  private readonly hunterLineMat: THREE.LineBasicMaterial;
   private readonly defaultTrailColors: THREE.BufferAttribute;
   private readonly plasmaTrailColors: THREE.BufferAttribute;
   private readonly lookTarget = new THREE.Vector3();
@@ -116,6 +119,12 @@ export class MissileView {
       vertexColors: true,
       transparent: true,
       opacity: 0.98,
+    });
+    this.hunterLineMat = new THREE.LineBasicMaterial({
+      color: 0xff3b30,
+      transparent: true,
+      opacity: 0.78,
+      depthTest: false,
     });
 
     const defaultGeom = getThreatGeometry('threat-cruise');
@@ -162,6 +171,15 @@ export class MissileView {
       lockRing.renderOrder = 21;
       lockRing.visible = false;
 
+      // 8D: Target-lock line showing which radar/launcher a tracked Launcher Hunter is aiming at.
+      const hunterLinePositions = new Float32Array(6);
+      const hunterLineGeom = new THREE.BufferGeometry();
+      hunterLineGeom.setAttribute('position', new THREE.BufferAttribute(hunterLinePositions, 3));
+      const hunterLine = new THREE.Line(hunterLineGeom, this.hunterLineMat);
+      hunterLine.frustumCulled = false;
+      hunterLine.renderOrder = 18;
+      hunterLine.visible = false;
+
       const dodgePips: THREE.Mesh[] = [];
       for (let k = 0; k < MAX_DODGE_PIPS; k++) {
         const pip = new THREE.Mesh(this.dodgePipGeom, this.dodgePipMat);
@@ -171,7 +189,7 @@ export class MissileView {
         dodgePips.push(pip);
       }
 
-      this.group.add(mesh, trail, reticle, lockTrack, lockRing);
+      this.group.add(mesh, trail, reticle, lockTrack, lockRing, hunterLine);
       this.pool.push({
         mesh,
         trail,
@@ -182,6 +200,8 @@ export class MissileView {
         lockRing,
         lockRingGeom,
         lockRingMat,
+        hunterLine,
+        hunterLinePositions,
         dodgePips,
         currentModelId: 'threat-cruise',
         isPlasmaTrail: false,
@@ -219,6 +239,7 @@ export class MissileView {
         slot.reticle.visible = false;
         slot.lockTrack.visible = false;
         slot.lockRing.visible = false;
+        slot.hunterLine.visible = false;
         for (const pip of slot.dodgePips) pip.visible = false;
       }
     }
@@ -338,6 +359,21 @@ export class MissileView {
       slot.lockRing.visible = false;
     }
 
+    // 8D: Show target-lock line from tracked Launcher Hunter to the specific radar/launcher it is aiming at.
+    if (m.targetKind === 'unit' && m.targetPos) {
+      const lp = slot.hunterLinePositions;
+      lp[0] = x;
+      lp[1] = y;
+      lp[2] = z;
+      lp[3] = m.targetPos.x;
+      lp[4] = m.targetPos.y + 12;
+      lp[5] = m.targetPos.z;
+      (slot.hunterLine.geometry.getAttribute('position') as THREE.BufferAttribute).needsUpdate = true;
+      slot.hunterLine.visible = true;
+    } else {
+      slot.hunterLine.visible = false;
+    }
+
     // Show remaining dodge pips above reticle once tracked long enough.
     const showDodges = m.dodgesRevealed ? Math.min(MAX_DODGE_PIPS, m.dodgesRemaining) : 0;
     for (let k = 0; k < MAX_DODGE_PIPS; k++) {
@@ -382,11 +418,13 @@ export class MissileView {
     this.dodgePipMat.dispose();
     this.trailMat.dispose();
     this.plasmaTrailMat.dispose();
+    this.hunterLineMat.dispose();
     for (const slot of this.pool) {
       slot.trail.geometry.dispose();
       slot.reticleMat.dispose();
       slot.lockRingGeom.dispose();
       slot.lockRingMat.dispose();
+      slot.hunterLine.geometry.dispose();
     }
   }
 }

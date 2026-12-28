@@ -207,7 +207,7 @@ export const CONFIG = {
     offlineReloadSpeedMult: 0.3,
   },
 
-  /** 7D Score table (intercepts add, infrastructure & civilian losses deduct). */
+  /** 7D/8D Score table (intercepts add, infrastructure, unit & civilian losses deduct). */
   scoring: {
     interceptReal: 150,
     decoyWasted: -50,
@@ -218,6 +218,7 @@ export const CONFIG = {
     airportBuildingHit: -150,
     bridgeDestroyed: -100,
     truckDestroyed: -75,
+    unitDestroyed: -180,
   },
 
   camera: {
@@ -292,6 +293,15 @@ export const CONFIG = {
     count: 14,
     /** Rare hypersonic glider cap per wave (at most 1-2 early on, 8C). */
     maxHypersonicPerWave: 1,
+    /** 8D Launcher hunter caps so a single wave can never wipe out every defence. */
+    maxHuntersPerWave: 2,
+    maxHunterUnitFraction: 0.45,
+    /** Hit radius (meters) for a launcher hunter impacting a radar or launcher. */
+    unitHitRadius: 34,
+    /** Selectable wave missile count presets. */
+    waveCountOptions: [14, 22, 30, 40] as readonly number[],
+    /** Selectable spawn frequency multipliers (higher = missiles arrive more frequently). */
+    spawnRateOptions: [1.0, 1.5, 2.2, 3.0] as readonly number[],
     /** Base cruise speed in meters per second. */
     speed: 190,
     /** Standard low cruise altitude (clears jungle canopy while hidden by mountain ridges). */
@@ -380,6 +390,7 @@ export const CONFIG = {
       damage: 1,
       isDecoy: false,
       isHypersonic: false,
+      isHunter: false,
       revealTrackTime: 0,
       maxDodges: 0,
       dodgeTriggerDist: 0,
@@ -405,6 +416,7 @@ export const CONFIG = {
       damage: 1,
       isDecoy: false,
       isHypersonic: false,
+      isHunter: false,
       revealTrackTime: 0,
       maxDodges: 0,
       dodgeTriggerDist: 0,
@@ -431,6 +443,7 @@ export const CONFIG = {
       damage: 1,
       isDecoy: false,
       isHypersonic: true,
+      isHunter: false,
       revealTrackTime: 0,
       maxDodges: 0,
       dodgeTriggerDist: 0,
@@ -456,6 +469,7 @@ export const CONFIG = {
       damage: 1,
       isDecoy: false,
       isHypersonic: false,
+      isHunter: false,
       revealTrackTime: 0,
       maxDodges: 2,
       dodgeTriggerDist: 210,
@@ -481,6 +495,7 @@ export const CONFIG = {
       damage: 0,
       isDecoy: true,
       isHypersonic: false,
+      isHunter: false,
       revealTrackTime: 2.2,
       maxDodges: 0,
       dodgeTriggerDist: 0,
@@ -491,6 +506,32 @@ export const CONFIG = {
       dodgeRevealTrackTime: 0,
       modelScale: 11.0,
       trailHeadHex: 0xf59e0b,
+    },
+    hunter: {
+      name: 'Launcher Hunter (SEAD)',
+      modelId: 'threat-hunter',
+      speed: 220,
+      baseAlt: 74,
+      arcPeak: 18,
+      verticalAmp: 6.0,
+      verticalCycles: 2.2,
+      lateralAmp: 16.0,
+      lateralCycles: 2.0,
+      hitRadius: 8.5,
+      damage: 1,
+      isDecoy: false,
+      isHypersonic: false,
+      isHunter: true,
+      revealTrackTime: 0,
+      maxDodges: 0,
+      dodgeTriggerDist: 0,
+      dodgeCooldownSec: 0,
+      dodgeSpeedLoss: 0,
+      dodgeImpulse: 0,
+      dodgeDurationSec: 0,
+      dodgeRevealTrackTime: 0,
+      modelScale: 12.2,
+      trailHeadHex: 0xef4444,
     },
   },
 
@@ -617,9 +658,10 @@ export const CONFIG = {
 
   explosions: {
     duration: 0.9,
+    cityDuration: 1.35,
     particleCount: 16,
     interceptShake: 2.2,
-    cityHitShake: 4.5,
+    cityHitShake: 12.5,
   },
 } as const;
 

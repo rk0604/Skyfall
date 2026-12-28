@@ -222,10 +222,21 @@ export class MinimapView {
       ctx.fill();
     }
 
-    // Placed radars & launchers
+    // Placed radars & launchers (destroyed units shown as red X)
     for (const u of world.units) {
       const ux = u.pos.x * sx;
       const uz = u.pos.z * sz;
+      if (u.destroyed) {
+        ctx.strokeStyle = '#ef4444';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(ux - 3, uz - 3);
+        ctx.lineTo(ux + 3, uz + 3);
+        ctx.moveTo(ux + 3, uz - 3);
+        ctx.lineTo(ux - 3, uz + 3);
+        ctx.stroke();
+        continue;
+      }
       if (u.type === 'radar') {
         ctx.strokeStyle = 'rgba(56, 189, 248, 0.32)';
         ctx.lineWidth = 1;
