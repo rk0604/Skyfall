@@ -132,9 +132,18 @@ export function buildTerrainColorAoBytes(
         hex = 0x87a96b;
         jMult = 0.3;
       } else if (b === BIOME.POWER_PAD) {
-        // Graded flat utility pad reserved for the power plant (7D).
+        // Graded flat utility pad reserved for the power plant / coastal port.
         hex = 0x8fa368;
         jMult = 0.3;
+      } else if (b === BIOME.WETLAND) {
+        // Low coastal wetland delta marshland & silty tidal islands.
+        const mHash = hash2(cx >> 1, cz >> 1, 211);
+        hex = mHash < 0.25 ? 0x2b6b68 : mHash < 0.62 ? 0x4d6b47 : 0x5c6848;
+        jMult = 0.6;
+      } else if (b === BIOME.SEA_CLIFF) {
+        // Dramatic coastal headland sea cliffs (sheer slate & limestone rock strata + grassy brow).
+        hex = h >= 68 ? 0x5e7d42 : h >= 44 ? 0x8c857b : 0x57534e;
+        jMult = 0.7;
       } else {
         hex = mountainBandHex(h);
       }

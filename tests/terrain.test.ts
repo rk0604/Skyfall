@@ -198,4 +198,35 @@ describe('terrain (4000x4000 m, 4 m blocks, seeded ridged mountains, passes, riv
     expect(minA).toBeLessThan(200);
     expect(maxA).toBeGreaterThanOrEqual(245);
   });
+
+  it('builds a braided wetland delta at the river mouth and steep coastal sea cliffs that hide low sea-skimming threats', () => {
+    const t = generateTerrain(T, CONFIG.city, 1337);
+    expect(t.riverBranches?.length ?? 0).toBeGreaterThanOrEqual(4); // main + tributary + 2 delta distributaries
+    expect(t.seaCliffs?.length ?? 0).toBeGreaterThanOrEqual(1);
+
+    let wetlandCells = 0;
+    let cliffCells = 0;
+    let maxCliffH = 0;
+    for (let i = 0; i < t.biomes.length; i++) {
+      if (t.biomes[i] === BIOME.WETLAND) wetlandCells++;
+      if (t.biomes[i] === BIOME.SEA_CLIFF) {
+        cliffCells++;
+        if (t.heights[i] > maxCliffH) maxCliffH = t.heights[i];
+      }
+    }
+    expect(wetlandCells).toBeGreaterThan(2000);
+    expect(cliffCells).toBeGreaterThan(1500);
+    expect(maxCliffH).toBeGreaterThanOrEqual(48);
+
+    // Verify a radar inland behind a sea cliff has LOS BLOCKED to a low sea-skimmer over the ocean,
+    // while a high-altitude target well above the cliff is clearly visible!
+    const cliff = t.seaCliffs![0];
+    const shoreAtCliff = coastlineX(cliff.zCenter);
+    const inlandX = shoreAtCliff - cliff.depthInland * 1.35;
+    const radarEye = vec3(inlandX, heightAt(t, inlandX, cliff.zCenter) + 18, cliff.zCenter);
+    const lowSeaTarget = vec3(shoreAtCliff + 180, 14, cliff.zCenter);
+    const highSeaTarget = vec3(shoreAtCliff + 180, 320, cliff.zCenter);
+    expect(hasLineOfSight(t, radarEye, lowSeaTarget, 1200)).toBe(false);
+    expect(hasLineOfSight(t, vec3(inlandX, Math.max(radarEye.y, 72), cliff.zCenter), highSeaTarget, 1200)).toBe(true);
+  });
 });

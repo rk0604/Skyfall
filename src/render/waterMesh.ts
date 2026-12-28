@@ -14,7 +14,10 @@ export interface RiverWaterMesh {
  * (1 draw call, ~168 triangles, no fluid simulation or reflections).
  */
 export function buildRiverWaterMesh(terrain: Terrain): RiverWaterMesh {
-  const pts = terrain.river;
+  const branches =
+    terrain.riverBranches && terrain.riverBranches.length > 0
+      ? terrain.riverBranches
+      : [terrain.river];
   const waterY = CONFIG.terrain.riverWaterY;
 
   const positions: number[] = [];
@@ -22,7 +25,10 @@ export function buildRiverWaterMesh(terrain: Terrain): RiverWaterMesh {
   const progress: number[] = [];
   const indices: number[] = [];
 
-  if (pts.length >= 2) {
+  for (let bIdx = 0; bIdx < branches.length; bIdx++) {
+    const pts = branches[bIdx];
+    if (pts.length < 2) continue;
+    const vertStart = positions.length / 3;
     let cumDist = 0;
     for (let i = 0; i < pts.length; i++) {
       const p = pts[i];
@@ -52,7 +58,7 @@ export function buildRiverWaterMesh(terrain: Terrain): RiverWaterMesh {
       progress.push(p.t, p.t);
 
       if (i < pts.length - 1) {
-        const base = i * 2;
+        const base = vertStart + i * 2;
         indices.push(base, base + 2, base + 1, base + 1, base + 2, base + 3);
       }
     }

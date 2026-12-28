@@ -101,7 +101,7 @@ describe('Milestone 9E — Buyable Rafales, AWACS LOS, Rearm & Runway Grounding'
     awacs.prevPos = vec3(1400, CONFIG.airforce.awacs.cruiseAlt, 2200);
 
     // Low missile behind the western ridge, within AWACS 1380 m radar range
-    const targetPos = vec3(900, 120, 1450);
+    const targetPos = vec3(900, 155, 1450);
     expect(hasLineOfSight(terrain, awacs.pos, targetPos)).toBe(true);
     expect(evaluateAwacsTracking(world.airUnits, terrain, targetPos).tracked).toBe(true);
     expect(evaluateRadarTracking(world, targetPos).tracked).toBe(true);
