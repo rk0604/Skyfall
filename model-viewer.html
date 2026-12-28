@@ -145,6 +145,21 @@
         <select id="model-select"></select>
       </div>
 
+      <div id="naval-color-panel" class="row" style="display: none;">
+        <label for="scheme-select">Naval Colour Scheme</label>
+        <select id="scheme-select">
+          <option value="haze-grey">Haze Grey</option>
+          <option value="light-grey">Light Grey</option>
+          <option value="dark-stealth">Dark Stealth Grey</option>
+          <option value="blue-grey">Blue-Grey</option>
+        </select>
+        <label for="lower-hull-select" style="margin-top: 4px;">Lower Hull Boot</label>
+        <select id="lower-hull-select">
+          <option value="red">Red Anti-Fouling</option>
+          <option value="black">Black Stealth</option>
+        </select>
+      </div>
+
       <div id="controls-container"></div>
 
       <div class="toggles">
@@ -173,7 +188,7 @@
         </div>
         <div class="stat-line">
           <span>Scale</span>
-          <span>1 voxel = 0.2 m</span>
+          <span>True Scale (1 unit = 1 m)</span>
         </div>
         <div class="stat-line">
           <span>Dimensions (W×H×L)</span>

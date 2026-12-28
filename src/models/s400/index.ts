@@ -1,10 +1,14 @@
 import { buildAwacsLowModel, buildAwacsModel } from '../awacs';
 import {
-  buildCargoShipLowModel,
-  buildCargoShipModel,
-  buildPortCraneLowModel,
-  buildPortCraneModel,
-} from '../port';
+  buildFleetComparisonModel,
+  buildLargeDestroyerLowModel,
+  buildLargeDestroyerModel,
+  buildMediumDestroyerLowModel,
+  buildMediumDestroyerModel,
+  buildSmallDestroyerLowModel,
+  buildSmallDestroyerModel,
+} from '../destroyers';
+import { buildAircraftCarrierLowModel, buildAircraftCarrierModel } from '../naval';
 import { buildRafaleLowModel, buildRafaleModel } from '../rafale';
 import { buildSu57LowModel, buildSu57Model } from '../su57';
 import { buildS400LauncherModel } from './launcher';
@@ -23,6 +27,60 @@ export interface S400ModelEntry {
 }
 
 export const S400_MODELS: readonly S400ModelEntry[] = [
+  {
+    id: 'fleet-comparison',
+    name: 'Fleet Comparison (Carrier + 3 Destroyers)',
+    maxTriangles: 15000,
+    build: (castShadow = true) => buildFleetComparisonModel('haze-grey', 'red', castShadow),
+  },
+  {
+    id: 'destroyer-large',
+    name: 'Destroyer 1. Large Stealth (Zumwalt ~186 m)',
+    maxTriangles: 5000,
+    build: (castShadow = true) => buildLargeDestroyerModel('dark-stealth', 'black', castShadow),
+  },
+  {
+    id: 'destroyer-large-low',
+    name: 'Destroyer 1. Large Stealth (Low-Detail LOD)',
+    maxTriangles: 500,
+    build: () => buildLargeDestroyerLowModel('dark-stealth', 'black'),
+  },
+  {
+    id: 'destroyer-medium',
+    name: 'Destroyer 2. Medium Aegis (Arleigh Burke ~156 m)',
+    maxTriangles: 5000,
+    build: (castShadow = true) => buildMediumDestroyerModel('haze-grey', 'red', castShadow),
+  },
+  {
+    id: 'destroyer-medium-low',
+    name: 'Destroyer 2. Medium Aegis (Low-Detail LOD)',
+    maxTriangles: 500,
+    build: () => buildMediumDestroyerLowModel('haze-grey', 'red'),
+  },
+  {
+    id: 'destroyer-small',
+    name: 'Destroyer 3. Small Escort (Hatsuyuki ~130 m)',
+    maxTriangles: 5000,
+    build: (castShadow = true) => buildSmallDestroyerModel('light-grey', 'red', castShadow),
+  },
+  {
+    id: 'destroyer-small-low',
+    name: 'Destroyer 3. Small Escort (Low-Detail LOD)',
+    maxTriangles: 500,
+    build: () => buildSmallDestroyerLowModel('light-grey', 'red'),
+  },
+  {
+    id: 'carrier',
+    name: 'Aircraft Carrier — STOBAR (308 m Deck)',
+    maxTriangles: 5000,
+    build: buildAircraftCarrierModel,
+  },
+  {
+    id: 'carrier-low',
+    name: 'Aircraft Carrier — STOBAR (Low-Detail LOD)',
+    maxTriangles: 500,
+    build: buildAircraftCarrierLowModel,
+  },
   {
     id: 'awacs',
     name: 'Boeing E-3 Sentry AWACS (Full Detail)',
@@ -58,30 +116,6 @@ export const S400_MODELS: readonly S400ModelEntry[] = [
     name: 'Dassault Rafale C (Low-Detail LOD)',
     maxTriangles: 500,
     build: buildRafaleLowModel,
-  },
-  {
-    id: 'cargo-ship',
-    name: 'Cargo Container Ship (Full Detail)',
-    maxTriangles: 5000,
-    build: buildCargoShipModel,
-  },
-  {
-    id: 'cargo-ship-low',
-    name: 'Cargo Container Ship (Low-Detail LOD)',
-    maxTriangles: 500,
-    build: buildCargoShipLowModel,
-  },
-  {
-    id: 'port-crane',
-    name: 'Port Gantry Crane (Full Detail)',
-    maxTriangles: 5000,
-    build: buildPortCraneModel,
-  },
-  {
-    id: 'port-crane-low',
-    name: 'Port Gantry Crane (Low-Detail LOD)',
-    maxTriangles: 500,
-    build: buildPortCraneLowModel,
   },
   {
     id: 'launcher',

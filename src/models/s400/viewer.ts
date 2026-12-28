@@ -2,6 +2,12 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { getSharedUnitMaterial } from '../../render/modelRegistry';
 import {
+  setNavalWireframe,
+  type DestroyerModelRig,
+  type LowerHullColorId,
+  type NavalSchemeId,
+} from '../destroyers';
+import {
   S400_MODELS,
   getSharedS400Material,
   type S400ModelRig,
@@ -11,6 +17,9 @@ type ViewPreset = 'front' | 'side' | 'top' | 'underside' | 'threequarter';
 
 const host = document.getElementById('canvas-host') as HTMLDivElement;
 const modelSelect = document.getElementById('model-select') as HTMLSelectElement;
+const navalColorPanel = document.getElementById('naval-color-panel') as HTMLDivElement;
+const schemeSelect = document.getElementById('scheme-select') as HTMLSelectElement;
+const lowerHullSelect = document.getElementById('lower-hull-select') as HTMLSelectElement;
 const controlsContainer = document.getElementById('controls-container') as HTMLDivElement;
 const toggleGrid = document.getElementById('toggle-grid') as HTMLInputElement;
 const toggleWireframe = document.getElementById('toggle-wireframe') as HTMLInputElement;
@@ -23,7 +32,7 @@ const viewButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('[da
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0xcbd5e1);
 
-const camera = new THREE.PerspectiveCamera(40, window.innerWidth / window.innerHeight, 0.2, 400);
+const camera = new THREE.PerspectiveCamera(40, window.innerWidth / window.innerHeight, 0.2, 1600);
 
 // Low-power WebGL setup for laptops without a dedicated GPU
 const renderer = new THREE.WebGLRenderer({
@@ -41,7 +50,7 @@ const controls = new OrbitControls(camera, renderer.domElement);
 controls.enableDamping = false; // Allows true 0%-CPU on-demand rendering when idle
 controls.maxPolarAngle = Math.PI * 0.98; // Allow orbiting underneath aircraft
 controls.minDistance = 3;
-controls.maxDistance = 160;
+controls.maxDistance = 750;
 
 // Lighting (aligned with src/render/scene.ts + underside fill light)
 const hemi = new THREE.HemisphereLight(0xdfefff, 0x5c6b7a, 1.2);
@@ -106,12 +115,28 @@ function turntableLoop(now: number): void {
   lastFrameTime = now;
   turntablePhase += dt;
 
-  // Smooth banking flight showcase + continuous AWACS rotodome spin if present
-  stagePivot.rotation.y = turntablePhase * 0.55;
-  stagePivot.rotation.z = Math.sin(turntablePhase * 1.0) * THREE.MathUtils.degToRad(26);
-  stagePivot.rotation.x = Math.sin(turntablePhase * 0.7) * THREE.MathUtils.degToRad(6);
+  // Smooth banking flight showcase for aircraft; level turntable for ships/vehicles
+  const isAirborne =
+    currentRig &&
+    !currentRig.id.startsWith('carrier') &&
+    !currentRig.id.startsWith('destroyer') &&
+    !currentRig.id.startsWith('fleet') &&
+    !currentRig.id.startsWith('launcher');
+  stagePivot.rotation.y = turntablePhase * (isAirborne ? 0.55 : 0.3);
+  stagePivot.rotation.z = isAirborne
+    ? Math.sin(turntablePhase * 1.0) * THREE.MathUtils.degToRad(26)
+    : 0;
+  stagePivot.rotation.x = isAirborne
+    ? Math.sin(turntablePhase * 0.7) * THREE.MathUtils.degToRad(6)
+    : 0;
   if (currentRig?.parts.rotodome) {
     currentRig.parts.rotodome.rotation.y = turntablePhase * 1.4;
+  }
+  if (currentRig?.parts.searchRadar) {
+    currentRig.parts.searchRadar.rotation.y = turntablePhase * 1.2;
+  }
+  if (currentRig?.parts.aftRadar) {
+    currentRig.parts.aftRadar.rotation.y = -turntablePhase * 1.8;
   }
 
   controls.update();
@@ -194,6 +219,15 @@ function loadModel(modelId: string): void {
   currentRig = entry.build(true);
   stagePivot.add(currentRig.root);
 
+  // Show Naval Colour Picker when viewing any destroyer or the fleet comparison
+  const destroyerRig = currentRig as Partial<DestroyerModelRig>;
+  const hasNavalSchemes = typeof destroyerRig.setColorScheme === 'function';
+  navalColorPanel.style.display = hasNavalSchemes ? 'flex' : 'none';
+  if (hasNavalSchemes && destroyerRig.state) {
+    schemeSelect.value = destroyerRig.state.scheme;
+    lowerHullSelect.value = destroyerRig.state.lowerHull;
+  }
+
   // Build moving-part sliders first so gear state can inform stage alignment
   controlsContainer.innerHTML = '';
   for (const ctrl of currentRig.controls) {
@@ -235,7 +269,7 @@ function loadModel(modelId: string): void {
   currentTarget.copy(bounds.center);
   currentRadius = bounds.radius;
 
-  // Dynamically fit directional shadow frustum to current model size (supports 46 m AWACS cleanly)
+  // Dynamically fit directional shadow frustum & grid scale to current model (supports 308 m carrier!)
   const shadowSpan = Math.max(14, currentRadius * 1.35);
   sun.shadow.camera.left = -shadowSpan;
   sun.shadow.camera.right = shadowSpan;
@@ -243,6 +277,9 @@ function loadModel(modelId: string): void {
   sun.shadow.camera.bottom = -shadowSpan;
   sun.shadow.camera.far = Math.max(80, shadowSpan * 4);
   sun.shadow.camera.updateProjectionMatrix();
+  const gridScale = currentRadius > 60 ? 12 : currentRadius > 20 ? 3 : 1;
+  grid.scale.setScalar(gridScale);
+  ground.scale.setScalar(gridScale);
 
   const tris = currentRig.triangleCount;
   const limit = entry.maxTriangles ?? 5000;
@@ -274,8 +311,22 @@ toggleWireframe.addEventListener('change', () => {
   const wf = toggleWireframe.checked;
   getSharedS400Material().wireframe = wf;
   getSharedUnitMaterial().wireframe = wf;
+  setNavalWireframe(wf);
   requestRender();
 });
+
+function applySelectedNavalColors(): void {
+  const rig = currentRig as Partial<DestroyerModelRig> | null;
+  if (rig && typeof rig.setColorScheme === 'function') {
+    rig.setColorScheme(
+      schemeSelect.value as NavalSchemeId,
+      lowerHullSelect.value as LowerHullColorId,
+    );
+    requestRender();
+  }
+}
+schemeSelect.addEventListener('change', applySelectedNavalColors);
+lowerHullSelect.addEventListener('change', applySelectedNavalColors);
 
 toggleTurntable.addEventListener('change', () => {
   turntableActive = toggleTurntable.checked;
