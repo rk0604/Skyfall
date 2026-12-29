@@ -1170,6 +1170,7 @@ async function bootstrap(): Promise<void> {
         );
         versusSelectedIds.clear();
         versusBuildTool = null;
+        versusView.clearRigs();
         gameMode = 'versus';
         setDefenceViewsVisible(false);
         const colRgba = builtScene.terrainChunks.colorTexture.image.data as Uint8Array;
@@ -1190,6 +1191,7 @@ async function bootstrap(): Promise<void> {
         versusNorthAi = null;
         versusSelectedIds.clear();
         versusBuildTool = null;
+        versusView.clearRigs();
         gameMode = 'defence';
         setDefenceViewsVisible(true);
       }
