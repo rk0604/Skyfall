@@ -628,6 +628,15 @@ export function stepVersusWorld(world: VersusWorld, dt: number): void {
       }
     }
 
+    // Clear stale attack-unit orders for ALL units (including static strike launchers!)
+    if (u.orderKind === 'attack-unit') {
+      const tgt = world.units.getById(u.orderTargetId);
+      if (!tgt || tgt.owner === u.owner || !isDetectedBy(tgt, u.owner)) {
+        u.orderKind = 'idle';
+        u.orderTargetId = -1;
+      }
+    }
+
     // Mobile unit steering toward order position (in-place mutations only)
     if (u.maxSpeed > 0 && u.orderKind !== 'idle') {
       let gx = u.orderPos.x;
@@ -639,9 +648,6 @@ export function stepVersusWorld(world: VersusWorld, dt: number): void {
           gz = tgt.pos.z;
           u.orderPos.x = gx;
           u.orderPos.z = gz;
-        } else {
-          u.orderKind = 'idle';
-          u.orderTargetId = -1;
         }
       }
       if (u.orderKind === 'patrol' && u.domain === 'air') {
@@ -727,6 +733,10 @@ export function stepVersusWorld(world: VersusWorld, dt: number): void {
           ty = tgt.pos.y + Math.max(4, tgt.eyeHeight * 0.4);
           tz = tgt.pos.z;
           hasTarget = true;
+          if (u.kind === 'strike-launcher') {
+            u.orderKind = 'idle';
+            u.orderTargetId = -1;
+          }
         }
       }
     } else if (!hasTarget) {
@@ -845,7 +855,9 @@ export function stepVersusWorld(world: VersusWorld, dt: number): void {
             p.hitRadius + targetProj.hitRadius + 10,
           )
         ) {
-          world.projectiles.release(targetProj);
+          if (world.rng() < CONFIG.versus.economy.samInterceptHitChance) {
+            world.projectiles.release(targetProj);
+          }
           world.projectiles.release(p);
         }
         continue;

@@ -55,6 +55,12 @@ import {
   type VersusWorld,
 } from './sim/versus/versusWorld';
 import {
+  createVersusAi,
+  stepVersusAi,
+  type VersusAiController,
+  type VersusAiDifficulty,
+} from './sim/versus/versusAi';
+import {
   ammoRemainingByVariant,
   buyAirUnit,
   buyFriendlyShip,
@@ -210,6 +216,8 @@ async function bootstrap(): Promise<void> {
 
   let gameMode: 'defence' | 'versus' = 'defence';
   let versusWorld: VersusWorld | null = null;
+  let versusNorthAi: VersusAiController | null = null;
+  let versusAiDifficulty: VersusAiDifficulty | 'off' = 'normal';
   let versusBuildTool: VersusUnitKind | null = null;
   const versusSelectedIds = new Set<number>();
   let versusAccumulator = 0;
@@ -809,6 +817,13 @@ async function bootstrap(): Promise<void> {
       </div>
       <div class="biome-legend" id="vs-status-line">South Cap 24/24 · North Cap 24/24</div>
       <div class="biome-legend" id="vs-income-line">Income +$11/s · Port 28s</div>
+      <div class="group-heading"><span>North AI Opponent</span></div>
+      <div class="action-row" id="vs-ai-btns" style="gap:4px">
+        <button class="mini-btn vs-ai-btn" data-vs-ai="easy" type="button">Easy</button>
+        <button class="mini-btn vs-ai-btn active" data-vs-ai="normal" type="button">Normal</button>
+        <button class="mini-btn vs-ai-btn" data-vs-ai="hard" type="button">Hard</button>
+        <button class="mini-btn vs-ai-btn" data-vs-ai="off" type="button">Off</button>
+      </div>
       <button class="side-tool-btn" id="vs-btn-select" type="button"><span>[0] Order / Select (Shift multi)</span></button>
       <div class="group-heading"><span>Build Units (South Side)</span></div>
       <div class="btn-stack" id="vs-build-btns">
@@ -1027,6 +1042,19 @@ async function bootstrap(): Promise<void> {
   const vsSelectedInfo = sidebarEl.querySelector<HTMLElement>('#vs-selected-info')!;
   const vsBtnSelect = sidebarEl.querySelector<HTMLButtonElement>('#vs-btn-select')!;
   const vsBuildBtns = Array.from(sidebarEl.querySelectorAll<HTMLButtonElement>('.vs-build-btn'));
+  const vsAiBtns = Array.from(sidebarEl.querySelectorAll<HTMLButtonElement>('.vs-ai-btn'));
+
+  for (const b of vsAiBtns) {
+    const mode = b.dataset.vsAi as VersusAiDifficulty | 'off';
+    b.addEventListener('click', () => {
+      versusAiDifficulty = mode;
+      vsAiBtns.forEach((x) => x.classList.toggle('active', x === b));
+      if (versusNorthAi && mode !== 'off') {
+        versusNorthAi.difficulty = mode;
+      }
+      showToast(`North AI set to ${mode.toUpperCase()}`, true);
+    });
+  }
 
   vsBtnSelect.addEventListener('click', () => {
     versusBuildTool = null;
@@ -1076,6 +1104,12 @@ async function bootstrap(): Promise<void> {
         builtScene.ocean.setCoverageEnabled(false);
         versusWorld = createVersusWorld(map.terrain, map.terrain.seed);
         initializeVersusBases(versusWorld, map);
+        versusNorthAi = createVersusAi(
+          'north',
+          versusAiDifficulty === 'off' ? 'normal' : versusAiDifficulty,
+          map.terrain.seed + 77,
+          map.northBase,
+        );
         versusSelectedIds.clear();
         versusBuildTool = null;
         gameMode = 'versus';
@@ -1086,6 +1120,7 @@ async function bootstrap(): Promise<void> {
       } else {
         await regenerateMap(CONFIG.terrain.seed);
         versusWorld = null;
+        versusNorthAi = null;
         versusSelectedIds.clear();
         versusBuildTool = null;
         gameMode = 'defence';
@@ -2695,6 +2730,9 @@ async function bootstrap(): Promise<void> {
       if (versusWorld.phase === 'playing') {
         versusAccumulator += dtReal;
         while (versusAccumulator >= fixedDt) {
+          if (versusNorthAi && versusAiDifficulty !== 'off') {
+            stepVersusAi(versusNorthAi, versusWorld, fixedDt);
+          }
           stepVersusWorld(versusWorld, fixedDt);
           versusAccumulator -= fixedDt;
           if (versusWorld.phase !== 'playing') break;

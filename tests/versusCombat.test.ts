@@ -51,8 +51,8 @@ describe('Milestone 11C — Strike Interception, Dynamic Economy, Depot Reload, 
     sam.ammo = 0;
     const dt = CONFIG.versus.fixedDt;
 
-    // With full power & depot alive, 1 SAM reloads in samReloadSec (12 s)
-    for (let i = 0; i < 60 * 13; i++) stepVersusWorld(world, dt);
+    // With full power & depot alive, 1 SAM reloads in samReloadSec (16 s)
+    for (let i = 0; i < 60 * 17; i++) stepVersusWorld(world, dt);
     expect(sam.ammo).toBe(1);
 
     // Destroy Depot -> reloading halts
