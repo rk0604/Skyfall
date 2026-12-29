@@ -17,6 +17,7 @@ import {
   type VersusUnitKind,
   type VersusUnitSpec,
 } from './types';
+import type { VersusBaseLayout, VersusMapResult } from './versusTerrain';
 
 export interface VersusWorld {
   readonly terrain: Terrain;
@@ -175,6 +176,23 @@ export function spawnVersusUnit(
     getSideState(world, owner).capitalUnitId = u.id;
   }
   return u;
+}
+
+/**
+ * Spawn all 5 symmetric base structures (Capital, Airport, Port, Power Plant, Depot)
+ * for both South and North from a generated `VersusMapResult`.
+ */
+export function initializeVersusBases(world: VersusWorld, map: VersusMapResult): void {
+  const spawnBase = (layout: VersusBaseLayout) => {
+    const facing = layout.side === 'south' ? Math.PI : 0;
+    spawnVersusUnit(world, layout.side, 'capital', layout.capital.x, layout.capital.z, facing);
+    spawnVersusUnit(world, layout.side, 'airport', layout.airport.x, layout.airport.z, facing);
+    spawnVersusUnit(world, layout.side, 'port', layout.port.x, layout.port.z, facing);
+    spawnVersusUnit(world, layout.side, 'power-plant', layout.powerPlant.x, layout.powerPlant.z, facing);
+    spawnVersusUnit(world, layout.side, 'depot', layout.depot.x, layout.depot.z, facing);
+  };
+  spawnBase(map.southBase);
+  spawnBase(map.northBase);
 }
 
 /**

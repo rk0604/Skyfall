@@ -908,6 +908,21 @@ export const CONFIG = {
     startingBudget: 1800,
     baseIncomePerSec: 12,
     capitalMaxHp: 20,
+    map: {
+      width: 4000,
+      depth: 4000,
+      cellSize: 4,
+      baseElevation: 14,
+      riverCenterZ: 2000,
+      passCountMin: 2,
+      southBase: {
+        capital: { x: 2000, z: 3420, radius: 190 },
+        airport: { x: 1040, z: 3420, halfW: 230, halfD: 95 },
+        powerPlant: { x: 2720, z: 3420, radius: 95 },
+        depot: { x: 2000, z: 3160, radius: 55 },
+        port: { x: 3480, z: 3260, halfW: 75, halfD: 140 },
+      },
+    },
     caps: {
       radars: 6,
       samLaunchers: 10,
