@@ -233,6 +233,7 @@ async function bootstrap(): Promise<void> {
       minimap?.updateCoverage(e.data.mask);
       const hasRadar = world.units.some((u) => u.type === 'radar');
       builtScene.terrainChunks.setCoverageEnabled(hasRadar);
+      builtScene.ocean.setCoverageEnabled(hasRadar);
     };
   } catch {
     coverageWorker = null;
@@ -251,6 +252,7 @@ async function bootstrap(): Promise<void> {
     coverageReqId++;
     if (radars.length === 0) {
       builtScene.terrainChunks.setCoverageEnabled(false);
+      builtScene.ocean.setCoverageEnabled(false);
       minimap?.updateCoverage(null);
       return;
     }
@@ -274,6 +276,7 @@ async function bootstrap(): Promise<void> {
       builtScene.terrainChunks.updateCoverage(mask);
       minimap?.updateCoverage(mask);
       builtScene.terrainChunks.setCoverageEnabled(true);
+      builtScene.ocean.setCoverageEnabled(true);
     }
   }
 
@@ -2478,6 +2481,7 @@ async function bootstrap(): Promise<void> {
     builtScene.terrainChunks.updateLod(rig.camera.position);
     builtScene.envProps.updateLod(camDist);
     builtScene.riverWater.update(dtReal, world.paused, world.slowMo);
+    builtScene.ocean.update(dtReal, world.paused, world.slowMo);
 
     if (isRoadModeActive()) {
       unitView.setPreview(false, 'radar', 'search');

@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { CONFIG } from '../config';
 import type { Terrain } from '../sim/terrain';
 import { buildEnvironmentProps, type EnvironmentPropsGroup } from './environmentProps';
+import { buildOceanMesh, type OceanMesh } from './oceanMesh';
 import type { TerrainChunkGroup } from './terrainMesh';
 import { buildRiverWaterMesh, type RiverWaterMesh } from './waterMesh';
 
@@ -12,8 +13,9 @@ export interface BuiltScene {
   terrainChunks: TerrainChunkGroup;
   envProps: EnvironmentPropsGroup;
   riverWater: RiverWaterMesh;
+  ocean: OceanMesh;
   sun: THREE.DirectionalLight;
-  /** Dispose current terrain/props/river GPU buffers and swap in a freshly generated map. */
+  /** Dispose current terrain/props/river/ocean GPU buffers and swap in a freshly generated map. */
   replaceTerrain(newTerrain: Terrain, newTerrainChunks: TerrainChunkGroup): void;
 }
 
@@ -44,27 +46,8 @@ export function buildScene(terrain: Terrain, terrainChunks: TerrainChunkGroup): 
   let activeChunks = terrainChunks;
   let activeEnvProps = buildEnvironmentProps(terrain);
   let activeRiverWater = buildRiverWaterMesh(terrain);
-  scene.add(activeChunks.group, activeEnvProps.group, activeRiverWater.mesh);
-
-  // Surrounding horizon ocean built as 4 non-overlapping border planes framing [0, width] x [0, depth].
-  // Because nothing sits underneath the terrain chunks, depth-buffer Z-fighting along the coastline is impossible!
-  const oceanPad = Math.max(4500, terrain.width * 4.5);
-  const oceanMat = new THREE.MeshLambertMaterial({ color: 0x0369a1 });
-  const seaY = CONFIG.terrain.seaLevel;
-  const totalSpanX = terrain.width + oceanPad * 2;
-  const addOceanStrip = (w: number, d: number, px: number, pz: number) => {
-    const m = new THREE.Mesh(new THREE.PlaneGeometry(w, d), oceanMat);
-    m.rotation.x = -Math.PI / 2;
-    m.position.set(px, seaY, pz);
-    m.receiveShadow = false;
-    scene.add(m);
-  };
-  // North & South outer bands (spanning full width + side wings)
-  addOceanStrip(totalSpanX, oceanPad, cx, -oceanPad * 0.5);
-  addOceanStrip(totalSpanX, oceanPad, cx, terrain.depth + oceanPad * 0.5);
-  // West & East outer bands (spanning [0, depth] cleanly flush with map edge)
-  addOceanStrip(oceanPad, terrain.depth, -oceanPad * 0.5, cz);
-  addOceanStrip(oceanPad, terrain.depth, terrain.width + oceanPad * 0.5, cz);
+  let activeOcean = buildOceanMesh(terrain, activeChunks.coverageTexture);
+  scene.add(activeChunks.group, activeEnvProps.group, activeRiverWater.mesh, activeOcean.group);
 
   const built: BuiltScene = {
     scene,
@@ -77,17 +60,22 @@ export function buildScene(terrain: Terrain, terrainChunks: TerrainChunkGroup): 
     get riverWater() {
       return activeRiverWater;
     },
+    get ocean() {
+      return activeOcean;
+    },
     sun,
     replaceTerrain(newTerrain: Terrain, newTerrainChunks: TerrainChunkGroup) {
-      scene.remove(activeChunks.group, activeEnvProps.group, activeRiverWater.mesh);
+      scene.remove(activeChunks.group, activeEnvProps.group, activeRiverWater.mesh, activeOcean.group);
       activeChunks.dispose();
       activeEnvProps.dispose();
       activeRiverWater.dispose();
+      activeOcean.dispose();
 
       activeChunks = newTerrainChunks;
       activeEnvProps = buildEnvironmentProps(newTerrain);
       activeRiverWater = buildRiverWaterMesh(newTerrain);
-      scene.add(activeChunks.group, activeEnvProps.group, activeRiverWater.mesh);
+      activeOcean = buildOceanMesh(newTerrain, newTerrainChunks.coverageTexture);
+      scene.add(activeChunks.group, activeEnvProps.group, activeRiverWater.mesh, activeOcean.group);
     },
   };
 

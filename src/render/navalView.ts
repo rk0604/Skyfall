@@ -37,6 +37,7 @@ interface CarrierAirSlot {
 }
 
 const MAX_SMOKE_PUFFS = 60;
+const MAX_WAKE_PUFFS = 120;
 const MAX_HP_BAR_BOXES = 44; // 2 boxes (bg + fill) x up to 22 ships
 const MAX_PROJECTILES = 96; // pooled visible gun shells + cruise missiles + Large DD AA SAMs
 const MAX_LINE_VERTS = 256;
@@ -63,6 +64,9 @@ export class NavalView {
   private readonly projMesh: THREE.InstancedMesh;
   private readonly smokeMat: THREE.MeshBasicMaterial;
   private readonly smokeMesh: THREE.InstancedMesh;
+  private readonly wakeGeom: THREE.PlaneGeometry;
+  private readonly wakeMat: THREE.MeshBasicMaterial;
+  private readonly wakeMesh: THREE.InstancedMesh;
   private readonly pathLines: THREE.LineSegments;
   private readonly pathPosAttr: THREE.BufferAttribute;
   private readonly targetLines: THREE.LineSegments;
@@ -99,6 +103,19 @@ export class NavalView {
     this.smokeMesh = new THREE.InstancedMesh(this.unitBox, this.smokeMat, MAX_SMOKE_PUFFS);
     this.smokeMesh.frustumCulled = false;
     this.smokeMesh.count = 0;
+
+    this.wakeGeom = new THREE.PlaneGeometry(1, 1);
+    this.wakeGeom.rotateX(-Math.PI / 2);
+    this.wakeMat = new THREE.MeshBasicMaterial({
+      color: 0xe0f2fe,
+      transparent: true,
+      opacity: 0.42,
+      depthWrite: false,
+    });
+    this.wakeMesh = new THREE.InstancedMesh(this.wakeGeom, this.wakeMat, MAX_WAKE_PUFFS);
+    this.wakeMesh.frustumCulled = false;
+    this.wakeMesh.renderOrder = 2;
+    this.wakeMesh.count = 0;
 
     const lineBuf = new Float32Array(MAX_LINE_VERTS * 3);
     this.pathPosAttr = new THREE.BufferAttribute(lineBuf, 3);
@@ -141,6 +158,7 @@ export class NavalView {
       this.barMesh,
       this.projMesh,
       this.smokeMesh,
+      this.wakeMesh,
       this.pathLines,
       this.targetLines,
       this.selectRing,
@@ -274,6 +292,7 @@ export class NavalView {
     const seen = new Set<number>();
     let barIdx = 0;
     let smokeIdx = 0;
+    let wakeIdx = 0;
     let lineVerts = 0;
     let selectedShip: NavalShip | null = null;
     const lineArr = this.pathPosAttr.array as Float32Array;
@@ -375,6 +394,37 @@ export class NavalView {
           this.col.setHex(k === 0 ? 0xf97316 : 0x334155);
           this.smokeMesh.setColorAt(smokeIdx, this.col);
           smokeIdx++;
+        }
+      }
+
+      // Trailing instanced warship wake foam (wider V-wake for carriers, crisp stream for destroyers)
+      if (s.status === 'active' && s.speed > 1.5 && wakeIdx + 6 <= MAX_WAKE_PUFFS) {
+        const sternX = -Math.sin(s.headingRad);
+        const sternZ = -Math.cos(s.headingRad);
+        const sideX = -sternZ;
+        const sideZ = sternX;
+        const speedScale = Math.min(1.25, s.speed / 28);
+        const puffs = s.shipClass === 'carrier' ? 6 : 5;
+        const wakeY = CONFIG.terrain.seaLevel + 0.55;
+        const baseLen = s.radius * 0.34;
+        const baseWidth = s.shipClass === 'carrier' ? 30 : 14;
+        for (let k = 0; k < puffs && wakeIdx < MAX_WAKE_PUFFS; k++) {
+          const t = (this.smokeElapsed * 1.15 + k / puffs + s.id * 0.13) % 1;
+          const trailDist = s.radius * 0.72 + t * s.radius * 1.95 * speedScale;
+          const latShift = (k % 2 === 0 ? 1 : -1) * t * (s.shipClass === 'carrier' ? 16 : 9);
+          const wx = x + sternX * trailDist + sideX * latShift;
+          const wz = z + sternZ * trailDist + sideZ * latShift;
+          const w = baseWidth * (0.65 + t * 1.35);
+          const l = baseLen * (0.85 + t * 0.75) * speedScale;
+          this.dummy.position.set(wx, wakeY, wz);
+          this.dummy.rotation.set(0, s.headingRad, 0);
+          this.dummy.scale.set(w * (1 - t * 0.2), 1, l * (1 - t * 0.15));
+          this.dummy.updateMatrix();
+          this.wakeMesh.setMatrixAt(wakeIdx, this.dummy.matrix);
+          // Fade tint from bright crest foam right behind the stern toward sea cyan astern
+          this.col.setRGB(0.88 - t * 0.65, 0.96 - t * 0.4, 1.0 - t * 0.3);
+          this.wakeMesh.setColorAt(wakeIdx, this.col);
+          wakeIdx++;
         }
       }
     }
@@ -566,6 +616,11 @@ export class NavalView {
     this.smokeMesh.instanceMatrix.needsUpdate = true;
     if (this.smokeMesh.instanceColor) this.smokeMesh.instanceColor.needsUpdate = true;
 
+    this.wakeMesh.count = wakeIdx;
+    this.wakeMesh.visible = wakeIdx > 0;
+    this.wakeMesh.instanceMatrix.needsUpdate = true;
+    if (this.wakeMesh.instanceColor) this.wakeMesh.instanceColor.needsUpdate = true;
+
     this.pathPosAttr.needsUpdate = true;
     this.pathLines.geometry.setDrawRange(0, lineVerts);
     this.pathLines.visible = lineVerts > 0;
@@ -648,6 +703,8 @@ export class NavalView {
     this.unitBox.dispose();
     this.barMat.dispose();
     this.smokeMat.dispose();
+    this.wakeGeom.dispose();
+    this.wakeMat.dispose();
     this.pathLines.geometry.dispose();
     (this.pathLines.material as THREE.Material).dispose();
     this.targetLines.geometry.dispose();
