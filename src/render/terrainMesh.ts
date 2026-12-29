@@ -119,7 +119,7 @@ function createTerrainMaterial(
         vec3 baseCol = baseSample.rgb;
         float bakedLight = baseSample.a;
         float isTop = step(0.5, vVoxelWorldNormal.y);
-        float strata = 1.0 + (fract(sin(floor(vVoxelWorldPos.y / uCellSize) * 12.9898) * 43758.5453) - 0.5) * 0.08;
+        float strata = 1.0 + (fract(floor(vVoxelWorldPos.y / uCellSize) * 0.37) - 0.5) * 0.08;
         float faceShade = mix(0.74 * strata * mix(0.84, 1.0, bakedLight), bakedLight, isTop);
         vec3 finalCol = baseCol * faceShade;
         if (uHasCoverage > 0.5) {

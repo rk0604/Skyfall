@@ -170,8 +170,9 @@ export function generateVersusTerrain(seed: number = CONFIG.missiles.spawnSeed):
     const coastX = coastLineX[cz];
     const distFromCenterZ = Math.abs(wz - riverZ);
 
-    // Central mountain belt envelope: peaks in z in [1620, 2380]
-    const beltEnv = 1 - smoothstep(140, 385, distFromCenterZ);
+    // Central mountain belt envelope with gentle organic meander (breaks up pill shapes, keeps N/S mirror!)
+    const beltWarp = (valueNoise2D(wz * 0.0021, 13.4, seed + 29) - 0.5) * 120;
+    const beltEnv = 1 - smoothstep(140, 390, Math.abs(distFromCenterZ + beltWarp * 0.35));
 
     for (let cx = 0; cx < gw; cx++) {
       const wx = (cx + 0.5) * cs;
@@ -206,10 +207,11 @@ export function generateVersusTerrain(seed: number = CONFIG.missiles.spawnSeed):
           if (f < passFactor) passFactor = f;
         }
         const westEastEnv = smoothstep(160, 440, wx) * (1 - smoothstep(3020, 3280, wx));
-        const warpX = wx + (valueNoise2D(wx * 0.0022, wz * 0.0022, seed + 41) - 0.5) * 160;
-        const warpZ = wz + (valueNoise2D(wx * 0.0022 + 9.2, wz * 0.0022 - 4.7, seed + 53) - 0.5) * 140;
-        const ridge = ridgedFbm(warpX * 0.0028, warpZ * 0.0028, seed + 71);
-        h += beltEnv * westEastEnv * passFactor * (48 + ridge * 76);
+        const warpX = wx + (valueNoise2D(wx * 0.0024, wz * 0.0024, seed + 41) - 0.5) * 240;
+        const warpZ = wz + (valueNoise2D(wx * 0.0024 + 9.2, wz * 0.0024 - 4.7, seed + 53) - 0.5) * 180;
+        const ridge = ridgedFbm(warpX * 0.0031, warpZ * 0.0031, seed + 71);
+        const spur = 0.72 + 0.52 * valueNoise2D(wx * 0.0046, wz * 0.0046, seed + 83);
+        h += beltEnv * westEastEnv * passFactor * spur * (38 + ridge * 82);
       }
 
       // Flanking western hills for side radar-shadow flavour
@@ -342,7 +344,12 @@ export function generateVersusTerrain(seed: number = CONFIG.missiles.spawnSeed):
           biome = BIOME.WETLAND;
         } else if (hInt >= 34) {
           biome = BIOME.MOUNTAIN;
-        } else if (Math.hypot(wx - sb.capital.x, wz - sb.capital.z) < 620) {
+        } else if (
+          Math.hypot(wx - sb.capital.x, wz - sb.capital.z) +
+            (valueNoise2D(wx * 0.0032, wz * 0.0032, seed + 157) - 0.5) * 320 <
+          560 &&
+          valueNoise2D(wx * 0.0045 + 3.1, wz * 0.0045 - 1.9, seed + 163) > 0.36
+        ) {
           biome = BIOME.FARMLAND;
         } else {
           const forestN = valueNoise2D(wx * 0.0029, wz * 0.0029, seed + 131);
@@ -368,14 +375,14 @@ export function generateVersusTerrain(seed: number = CONFIG.missiles.spawnSeed):
       waterHeights[si] = wh;
       waterHeights[ni] = wh;
 
-      // Scatter mirrored trees in canopy (stride 7 cells -> light instanced prop count)
+      // Scatter mirrored trees in canopy (stride 9 cells -> lean instanced prop count for Intel UHD)
       if (
         biome === BIOME.JUNGLE_CANOPY &&
-        cx % 7 === 0 &&
-        cz % 7 === 0 &&
+        cx % 9 === 0 &&
+        cz % 9 === 0 &&
         distFromCenterZ > 85 &&
         !isNearPad(wx, wz, 60) &&
-        hash2(cx, cz, seed + 211) > 0.35
+        hash2(cx, cz, seed + 211) > 0.34
       ) {
         const jx = wx + (hash2(cx, cz, seed + 223) - 0.5) * 14;
         const jz = wz + (hash2(cx, cz, seed + 227) - 0.5) * 14;

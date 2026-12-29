@@ -61,6 +61,19 @@ import {
   type VersusAiDifficulty,
 } from './sim/versus/versusAi';
 import {
+  applySyncPacket,
+  createGuestMirror,
+  stepGuestSmoothing,
+  type GuestMirror,
+} from './sim/versus/versusSync';
+import {
+  hostVersusRoom,
+  joinVersusRoom,
+  type NetStatus,
+  type VersusNetSession,
+} from './net/versusNet';
+import type { VersusCommand } from './sim/versus/commands';
+import {
   ammoRemainingByVariant,
   buyAirUnit,
   buyFriendlyShip,
@@ -218,6 +231,11 @@ async function bootstrap(): Promise<void> {
   let versusWorld: VersusWorld | null = null;
   let versusNorthAi: VersusAiController | null = null;
   let versusAiDifficulty: VersusAiDifficulty | 'off' = 'normal';
+  let versusNet: VersusNetSession | null = null;
+  let versusNetStatus: NetStatus = 'offline';
+  let versusNetInfo = 'LOCAL AI';
+  let versusGuestMirror: GuestMirror | null = null;
+  let lastMinimapMs = 0;
   let versusBuildTool: VersusUnitKind | null = null;
   const versusSelectedIds = new Set<number>();
   let versusAccumulator = 0;
@@ -414,50 +432,61 @@ async function bootstrap(): Promise<void> {
       }
     },
     onClick: (clientX, clientY) => {
-      if (gameMode === 'versus' && versusWorld) {
+      if (gameMode === 'versus' && (versusWorld || versusGuestMirror)) {
+        const isGuest = versusNet?.role === 'guest' && versusGuestMirror !== null;
+        const mySide = isGuest ? 'north' : 'south';
+        const enemySide = isGuest ? 'south' : 'north';
+        const dispatchCmd = (cmd: VersusCommand): boolean => {
+          if (isGuest && versusNet) {
+            versusNet.sendCommand(cmd);
+            return true;
+          }
+          if (versusWorld) {
+            const r = applyVersusCommand(versusWorld, cmd);
+            if (!r.ok && r.reason) showToast(r.reason);
+            return r.ok;
+          }
+          return false;
+        };
+
         if (versusBuildTool) {
           const pt = pickTerrain(clientX, clientY);
           if (!pt) return;
-          const res = applyVersusCommand(versusWorld, {
-            type: 'BUILD_UNIT',
-            side: 'south',
-            kind: versusBuildTool,
-            x: pt.x,
-            z: pt.z,
-          });
-          if (res.ok) {
-            showToast(`Built ${CONFIG.versus.unitSpecs[versusBuildTool].name}`, true);
-          } else if (res.reason) {
-            showToast(res.reason);
+          if (dispatchCmd({ type: 'BUILD_UNIT', side: mySide, kind: versusBuildTool, x: pt.x, z: pt.z })) {
+            showToast(
+              isGuest
+                ? `Requested ${CONFIG.versus.unitSpecs[versusBuildTool].name}`
+                : `Built ${CONFIG.versus.unitSpecs[versusBuildTool].name}`,
+              true,
+            );
           }
           updateUI();
           return;
         }
-        const picked = versusView.pickVisibleUnit(
-          clientX,
-          clientY,
-          rig.camera,
-          renderer.domElement,
-          versusWorld,
-          'south',
-          1,
-        );
-        if (picked && picked.owner === 'south') {
+        const picked =
+          isGuest && versusGuestMirror
+            ? versusView.pickMirrorUnit(clientX, clientY, rig.camera, renderer.domElement, versusGuestMirror)
+            : versusWorld
+              ? versusView.pickVisibleUnit(clientX, clientY, rig.camera, renderer.domElement, versusWorld, mySide, 1)
+              : null;
+        if (picked && picked.owner === mySide) {
           if (!shiftHeld) versusSelectedIds.clear();
           versusSelectedIds.add(picked.id);
           showToast(`Selected ${versusSelectedIds.size} unit(s) — click enemy/map to order`, true);
           updateUI();
           return;
         }
-        if (picked && picked.owner === 'north' && versusSelectedIds.size > 0) {
-          const res = applyVersusCommand(versusWorld, {
-            type: 'ATTACK_UNIT',
-            side: 'south',
-            unitIds: Array.from(versusSelectedIds),
-            targetUnitId: picked.id,
-          });
-          if (res.ok) showToast(`Attacking enemy ${picked.kind}!`, true);
-          else if (res.reason) showToast(res.reason);
+        if (picked && picked.owner === enemySide && versusSelectedIds.size > 0) {
+          if (
+            dispatchCmd({
+              type: 'ATTACK_UNIT',
+              side: mySide,
+              unitIds: Array.from(versusSelectedIds),
+              targetUnitId: picked.id,
+            })
+          ) {
+            showToast(`Attacking enemy ${picked.kind}!`, true);
+          }
           updateUI();
           return;
         }
@@ -465,19 +494,14 @@ async function bootstrap(): Promise<void> {
           const pt = pickTerrain(clientX, clientY);
           if (pt) {
             const ids = Array.from(versusSelectedIds);
-            const hasStrike = ids.some((id) => versusWorld!.units.getById(id)?.kind === 'strike-launcher');
+            const hasStrike = ids.some((id) =>
+              isGuest
+                ? versusGuestMirror?.units.get(id)?.rec.kind === 'strike-launcher'
+                : versusWorld?.units.getById(id)?.kind === 'strike-launcher',
+            );
             const cmdType = hasStrike ? 'ATTACK_POS' : 'MOVE_GROUP';
-            const res = applyVersusCommand(versusWorld, {
-              type: cmdType,
-              side: 'south',
-              unitIds: ids,
-              x: pt.x,
-              z: pt.z,
-            });
-            if (res.ok) {
+            if (dispatchCmd({ type: cmdType, side: mySide, unitIds: ids, x: pt.x, z: pt.z })) {
               showToast(hasStrike ? 'Strike salvo launched!' : 'Group moving to waypoint', true);
-            } else if (res.reason) {
-              showToast(res.reason);
             }
             updateUI();
             return;
@@ -817,6 +841,11 @@ async function bootstrap(): Promise<void> {
       </div>
       <div class="biome-legend" id="vs-status-line">South Cap 24/24 · North Cap 24/24</div>
       <div class="biome-legend" id="vs-income-line">Income +$11/s · Port 28s</div>
+      <div class="group-heading"><span>1v1 Online (PeerJS)</span></div>
+      <div class="action-row" style="gap:4px">
+        <button class="mini-btn" id="vs-btn-host" type="button">Host 1v1 (Copy Invite)</button>
+      </div>
+      <div class="biome-legend" id="vs-net-status">LOCAL AI</div>
       <div class="group-heading"><span>North AI Opponent</span></div>
       <div class="action-row" id="vs-ai-btns" style="gap:4px">
         <button class="mini-btn vs-ai-btn" data-vs-ai="easy" type="button">Easy</button>
@@ -1040,9 +1069,38 @@ async function bootstrap(): Promise<void> {
   const vsStatusLine = sidebarEl.querySelector<HTMLElement>('#vs-status-line')!;
   const vsIncomeLine = sidebarEl.querySelector<HTMLElement>('#vs-income-line')!;
   const vsSelectedInfo = sidebarEl.querySelector<HTMLElement>('#vs-selected-info')!;
+  const vsNetStatusEl = sidebarEl.querySelector<HTMLElement>('#vs-net-status')!;
+  const vsBtnHost = sidebarEl.querySelector<HTMLButtonElement>('#vs-btn-host')!;
   const vsBtnSelect = sidebarEl.querySelector<HTMLButtonElement>('#vs-btn-select')!;
   const vsBuildBtns = Array.from(sidebarEl.querySelectorAll<HTMLButtonElement>('.vs-build-btn'));
   const vsAiBtns = Array.from(sidebarEl.querySelectorAll<HTMLButtonElement>('.vs-ai-btn'));
+
+  vsBtnHost.addEventListener('click', () => {
+    if (!versusWorld) return;
+    versusNet?.dispose();
+    versusAiDifficulty = 'off';
+    vsAiBtns.forEach((x) => x.classList.toggle('active', x.dataset.vsAi === 'off'));
+    versusNet = hostVersusRoom({
+      getWorld: () => versusWorld,
+      onStatus: (status, info) => {
+        versusNetStatus = status;
+        versusNetInfo = info ?? status.toUpperCase();
+        if (status === 'hosting' && info) {
+          void navigator.clipboard?.writeText(info).catch(() => {});
+          showToast('1v1 Room ready! Invite link copied to clipboard', true);
+        } else if (status === 'connected') {
+          showToast(versusNetInfo, true);
+        } else if (status === 'reconnecting') {
+          showToast(versusNetInfo);
+        }
+        updateUI();
+      },
+      onGuestCommand: (cmd) => {
+        if (versusWorld) applyVersusCommand(versusWorld, cmd);
+      },
+    });
+    updateUI();
+  });
 
   for (const b of vsAiBtns) {
     const mode = b.dataset.vsAi as VersusAiDifficulty | 'off';
@@ -1116,8 +1174,17 @@ async function bootstrap(): Promise<void> {
         setDefenceViewsVisible(false);
         const colRgba = builtScene.terrainChunks.colorTexture.image.data as Uint8Array;
         minimap?.setTerrain(map.terrain, colRgba);
+        // Clear any lingering Defence hover popup / inspector immediately
+        hoveredPopup = null;
+        unitPopupEl.classList.remove('visible');
+        inspectorEl.classList.remove('visible', 'interactive');
         showToast('Versus Mode active — build on South half, destroy North Capital!', true);
       } else {
+        versusNet?.dispose();
+        versusNet = null;
+        versusGuestMirror = null;
+        versusNetStatus = 'offline';
+        versusNetInfo = 'LOCAL AI';
         await regenerateMap(CONFIG.terrain.seed);
         versusWorld = null;
         versusNorthAi = null;
@@ -2182,37 +2249,89 @@ async function bootstrap(): Promise<void> {
     lastOutcomePhase: 'setup',
   };
 
+  const vsHudCache = {
+    mode: '',
+    phase: '',
+    budget: '',
+    status: '',
+    income: '',
+    sel: '',
+    net: '',
+  };
+
   function updateUI(): void {
-    if (gameMode === 'versus' && versusWorld) {
-      defenceStatsSection.style.display = 'none';
-      setupPanel.style.display = 'none';
-      wavePanel.style.display = 'none';
-      versusPanel.style.display = 'flex';
-      hudTime.className = `time-pill ${versusWorld.phase === 'playing' ? 'live' : 'won'}`;
-      hudTime.textContent =
-        versusWorld.phase === 'playing'
-          ? 'VERSUS'
-          : versusWorld.phase === 'south-won'
-            ? 'SOUTH WIN'
-            : 'NORTH WIN';
-      const sCap = versusWorld.units.getById(versusWorld.south.capitalUnitId);
-      const nCap = versusWorld.units.getById(versusWorld.north.capitalUnitId);
-      vsBudgetPill.textContent = `$${Math.floor(versusWorld.south.budget)}`;
-      vsStatusLine.textContent = `South Cap ${sCap?.hp ?? 0}/${CONFIG.versus.capitalMaxHp} · North Cap ${nCap?.hp ?? 0}/${CONFIG.versus.capitalMaxHp}`;
-      const portEta = Math.max(
-        0,
-        Math.ceil(CONFIG.versus.economy.portCycleSec - versusWorld.south.portTimer),
-      );
-      vsIncomeLine.textContent = `Income +$${versusWorld.south.incomePerSec.toFixed(0)}/s · Port +$${CONFIG.versus.economy.portPayoutAmount} in ${portEta}s`;
-      vsSelectedInfo.textContent = versusBuildTool
+    if (gameMode === 'versus' && (versusWorld || versusGuestMirror)) {
+      if (vsHudCache.mode !== 'versus') {
+        vsHudCache.mode = 'versus';
+        defenceStatsSection.style.display = 'none';
+        setupPanel.style.display = 'none';
+        wavePanel.style.display = 'none';
+        versusPanel.style.display = 'flex';
+        unitPopupEl.classList.remove('visible');
+        inspectorEl.classList.remove('visible', 'interactive');
+      }
+      const isGuest = versusNet?.role === 'guest' && versusGuestMirror !== null;
+      const vPhase = isGuest ? versusGuestMirror!.phase : versusWorld!.phase;
+      if (vsHudCache.phase !== vPhase) {
+        vsHudCache.phase = vPhase;
+        hudTime.className = `time-pill ${vPhase === 'playing' ? 'live' : 'won'}`;
+        hudTime.textContent =
+          vPhase === 'playing'
+            ? isGuest
+              ? '1v1 NORTH'
+              : 'VERSUS'
+            : vPhase === 'south-won'
+              ? 'SOUTH WIN'
+              : 'NORTH WIN';
+      }
+      const budgetVal = isGuest
+        ? Math.floor(versusGuestMirror!.budget)
+        : Math.floor(versusWorld!.south.budget);
+      const budgetText = `$${budgetVal}`;
+      if (vsHudCache.budget !== budgetText) {
+        vsHudCache.budget = budgetText;
+        vsBudgetPill.textContent = budgetText;
+      }
+      const sHp = isGuest
+        ? versusGuestMirror!.southCapHp
+        : (versusWorld!.units.getById(versusWorld!.south.capitalUnitId)?.hp ?? 0);
+      const nHp = isGuest
+        ? versusGuestMirror!.northCapHp
+        : (versusWorld!.units.getById(versusWorld!.north.capitalUnitId)?.hp ?? 0);
+      const statusText = `South Cap ${sHp}/${CONFIG.versus.capitalMaxHp} · North Cap ${nHp}/${CONFIG.versus.capitalMaxHp}`;
+      if (vsHudCache.status !== statusText) {
+        vsHudCache.status = statusText;
+        vsStatusLine.textContent = statusText;
+      }
+      const inc = isGuest ? versusGuestMirror!.incomePerSec : versusWorld!.south.incomePerSec;
+      const pTimer = isGuest ? versusGuestMirror!.portTimer : versusWorld!.south.portTimer;
+      const portEta = Math.max(0, Math.ceil(CONFIG.versus.economy.portCycleSec - pTimer));
+      const incText = `Income +$${inc.toFixed(0)}/s · Port +$${CONFIG.versus.economy.portPayoutAmount} in ${portEta}s`;
+      if (vsHudCache.income !== incText) {
+        vsHudCache.income = incText;
+        vsIncomeLine.textContent = incText;
+      }
+      const selText = versusBuildTool
         ? `Placing: ${CONFIG.versus.unitSpecs[versusBuildTool].name}`
         : versusSelectedIds.size > 0
           ? `${versusSelectedIds.size} selected — click enemy or map`
           : 'Select unit → click enemy or map';
+      if (vsHudCache.sel !== selText) {
+        vsHudCache.sel = selText;
+        vsSelectedInfo.textContent = selText;
+      }
+      const netText = `${versusNetStatus.toUpperCase()}: ${versusNetInfo}`;
+      if (vsHudCache.net !== netText) {
+        vsHudCache.net = netText;
+        vsNetStatusEl.textContent = netText;
+      }
       return;
     }
-    defenceStatsSection.style.display = 'block';
-    versusPanel.style.display = 'none';
+    if (vsHudCache.mode !== 'defence') {
+      vsHudCache.mode = 'defence';
+      defenceStatsSection.style.display = 'block';
+      versusPanel.style.display = 'none';
+    }
 
     const isSetup = world.phase === 'setup';
     const isWave = world.phase === 'wave';
@@ -2713,6 +2832,25 @@ async function bootstrap(): Promise<void> {
 
   if (params.has('bench')) {
     benchRunner.start(params.get('bench') || 'auto');
+  } else if (params.has('versus')) {
+    // Auto-join hosted 1v1 Versus room as Guest ('north')
+    const roomId = params.get('versus')!;
+    void toggleGameMode().then(() => {
+      versusAiDifficulty = 'off';
+      versusGuestMirror = createGuestMirror('north');
+      versusNet = joinVersusRoom(roomId, {
+        onStatus: (status, info) => {
+          versusNetStatus = status;
+          versusNetInfo = info ?? status.toUpperCase();
+          showToast(versusNetInfo, status === 'connected');
+          updateUI();
+        },
+        onSyncPacket: (packet) => {
+          if (versusGuestMirror) applySyncPacket(versusGuestMirror, packet);
+        },
+      });
+      updateUI();
+    });
   }
 
   function frame(now: number): void {
@@ -2726,14 +2864,17 @@ async function bootstrap(): Promise<void> {
     }
 
     const simStart = performance.now();
-    if (gameMode === 'versus' && versusWorld) {
-      if (versusWorld.phase === 'playing') {
+    if (gameMode === 'versus') {
+      if (versusNet?.role === 'guest' && versusGuestMirror) {
+        stepGuestSmoothing(versusGuestMirror, dtReal);
+      } else if (versusWorld && versusWorld.phase === 'playing') {
         versusAccumulator += dtReal;
         while (versusAccumulator >= fixedDt) {
-          if (versusNorthAi && versusAiDifficulty !== 'off') {
+          if (versusNorthAi && versusAiDifficulty !== 'off' && versusNet?.role !== 'host') {
             stepVersusAi(versusNorthAi, versusWorld, fixedDt);
           }
           stepVersusWorld(versusWorld, fixedDt);
+          versusNet?.stepHostSync(fixedDt);
           versusAccumulator -= fixedDt;
           if (versusWorld.phase !== 'playing') break;
         }
@@ -2759,10 +2900,17 @@ async function bootstrap(): Promise<void> {
     builtScene.riverWater.update(dtReal, world.paused, world.slowMo);
     builtScene.ocean.update(dtReal, world.paused, world.slowMo);
 
-    if (gameMode === 'versus' && versusWorld) {
-      lastAlpha = versusWorld.phase !== 'playing' ? 1 : versusAccumulator / fixedDt;
-      versusView.sync(versusWorld, 'south', lastAlpha, versusSelectedIds, rig.camera);
-      minimap?.update(world, rig, now);
+    if (gameMode === 'versus' && (versusWorld || versusGuestMirror)) {
+      if (versusNet?.role === 'guest' && versusGuestMirror) {
+        versusView.syncFromMirror(versusGuestMirror, versusSelectedIds, rig.camera);
+      } else if (versusWorld) {
+        lastAlpha = versusWorld.phase !== 'playing' ? 1 : versusAccumulator / fixedDt;
+        versusView.sync(versusWorld, 'south', lastAlpha, versusSelectedIds, rig.camera);
+      }
+      if (now - lastMinimapMs >= 66) {
+        lastMinimapMs = now;
+        minimap?.update(world, rig, now);
+      }
       updateUI();
       renderer.render(scene, rig.camera);
       perfOverlay.record(now, rawFrameMs, simMs, renderer);
@@ -2840,7 +2988,10 @@ async function bootstrap(): Promise<void> {
       directorActive ? cameraDirector.getHiddenAirUnitId() : null,
     );
     cityEffects.update(world.cityDistricts, dtReal, world.paused);
-    minimap?.update(world, rig, now);
+    if (now - lastMinimapMs >= 66) {
+      lastMinimapMs = now;
+      minimap?.update(world, rig, now);
+    }
     updateOddsBadge(lastAlpha);
     updateUI();
 
