@@ -30,7 +30,6 @@ function buildShoreDistanceTexture(terrain: Terrain): THREE.DataTexture {
     dist[i] = biomes[i] === BIOME.SEA ? initVal : 0;
   }
 
-  // Forward pass
   for (let z = 0; z < gd; z++) {
     const row = z * gw;
     for (let x = 0; x < gw; x++) {
@@ -57,7 +56,6 @@ function buildShoreDistanceTexture(terrain: Terrain): THREE.DataTexture {
     }
   }
 
-  // Backward pass
   for (let z = gd - 1; z >= 0; z--) {
     const row = z * gw;
     for (let x = gw - 1; x >= 0; x--) {
@@ -102,43 +100,13 @@ function buildShoreDistanceTexture(terrain: Terrain): THREE.DataTexture {
   return tex;
 }
 
-/** Merge the 4 non-overlapping outer ocean border planes framing [0, width] x [0, depth] into 1 mesh. */
-function buildOuterOceanGeometry(width: number, depth: number, seaY: number, pad: number): THREE.BufferGeometry {
-  const positions: number[] = [];
-  const indices: number[] = [];
-  let vertCount = 0;
-
-  const pushRect = (x0: number, z0: number, x1: number, z1: number) => {
-    positions.push(
-      x0, seaY, z0,
-      x1, seaY, z0,
-      x0, seaY, z1,
-      x1, seaY, z1,
-    );
-    // CCW winding for +Y upward normal
-    indices.push(
-      vertCount, vertCount + 2, vertCount + 1,
-      vertCount + 1, vertCount + 2, vertCount + 3,
-    );
-    vertCount += 4;
-  };
-
-  // North, South, West, East outer bands (never overlap terrain chunks)
-  pushRect(-pad, -pad, width + pad, 0);
-  pushRect(-pad, depth, width + pad, depth + pad);
-  pushRect(-pad, 0, 0, depth);
-  pushRect(width, 0, width + pad, depth);
-
-  const geom = new THREE.BufferGeometry();
-  geom.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  geom.setIndex(indices);
-  geom.computeBoundingBox();
-  geom.computeBoundingSphere();
-  return geom;
-}
-
-/** Greedy-merge horizontal runs of BIOME.SEA cells into a single lightweight overlay geometry. */
-function buildCoastalSeaGeometry(terrain: Terrain, overlayY: number): THREE.BufferGeometry {
+/**
+ * Single merged water geometry bounded strictly to the playable theatre:
+ * - Greedy-merged horizontal runs of `BIOME.SEA` inside `[0, terrain.width] x [0, terrain.depth]`.
+ * - One 2-triangle quad covering the playable eastern naval sea `[terrain.width, seaMaxX] x [0, terrain.depth]`.
+ * Zero outer horizon ocean waste -> massive fill-rate savings on Intel UHD.
+ */
+function buildPlayableOceanGeometry(terrain: Terrain, waterY: number): THREE.BufferGeometry {
   const gw = terrain.gridWidth;
   const gd = terrain.gridDepth;
   const cs = terrain.cellSize;
@@ -147,6 +115,20 @@ function buildCoastalSeaGeometry(terrain: Terrain, overlayY: number): THREE.Buff
   const positions: number[] = [];
   const indices: number[] = [];
   let vertCount = 0;
+
+  const pushQuad = (x0: number, z0: number, x1: number, z1: number) => {
+    positions.push(
+      x0, waterY, z0,
+      x1, waterY, z0,
+      x0, waterY, z1,
+      x1, waterY, z1,
+    );
+    indices.push(
+      vertCount, vertCount + 2, vertCount + 1,
+      vertCount + 1, vertCount + 2, vertCount + 3,
+    );
+    vertCount += 4;
+  };
 
   for (let cz = 0; cz < gd; cz++) {
     const row = cz * gw;
@@ -160,25 +142,15 @@ function buildCoastalSeaGeometry(terrain: Terrain, overlayY: number): THREE.Buff
       while (runEnd < gw && biomes[row + runEnd] === BIOME.SEA) {
         runEnd++;
       }
-
-      const x0 = cx * cs;
-      const x1 = runEnd * cs;
-      const z0 = cz * cs;
-      const z1 = (cz + 1) * cs;
-
-      positions.push(
-        x0, overlayY, z0,
-        x1, overlayY, z0,
-        x0, overlayY, z1,
-        x1, overlayY, z1,
-      );
-      indices.push(
-        vertCount, vertCount + 2, vertCount + 1,
-        vertCount + 1, vertCount + 2, vertCount + 3,
-      );
-      vertCount += 4;
+      pushQuad(cx * cs, cz * cs, runEnd * cs, (cz + 1) * cs);
       cx = runEnd;
     }
+  }
+
+  // Playable eastern offshore sea extension (matches minimap & WaterNavGrid bounds).
+  const seaMaxX = Math.max(terrain.width, CONFIG.naval.seaMaxX);
+  if (seaMaxX > terrain.width) {
+    pushQuad(terrain.width, 0, seaMaxX, terrain.depth);
   }
 
   const geom = new THREE.BufferGeometry();
@@ -188,97 +160,6 @@ function buildCoastalSeaGeometry(terrain: Terrain, overlayY: number): THREE.Buff
   geom.computeBoundingSphere();
   return geom;
 }
-
-// Shared world-space organic 2D value-noise wave field, finite-difference normals,
-// soft sun glint, sky Fresnel & sparse organic whitecaps.
-// Evaluated identically in both outer and coastal shaders so waves cross x = terrain.width seamlessly.
-const SHARED_WAVE_GLSL = `
-  uniform float uTime;
-  uniform vec3 uSunDir;
-  uniform vec3 uDeepColor;
-  uniform vec3 uMidColor;
-  uniform vec3 uShallowColor;
-  uniform vec3 uFoamColor;
-  uniform vec3 uFogColor;
-  uniform float uFogNear;
-  uniform float uFogFar;
-  uniform vec2 uWorldSize;
-
-  varying vec3 vWorldPos;
-  varying float vFogDepth;
-
-  float hash21(vec2 p) {
-    p = fract(p * vec2(123.34, 456.21));
-    p += dot(p, p + 45.32);
-    return fract(p.x * p.y);
-  }
-
-  float vnoise(vec2 p) {
-    vec2 i = floor(p);
-    vec2 f = fract(p);
-    vec2 u = f * f * (3.0 - 2.0 * f);
-    float a = hash21(i);
-    float b = hash21(i + vec2(1.0, 0.0));
-    float c = hash21(i + vec2(0.0, 1.0));
-    float d = hash21(i + vec2(1.0, 1.0));
-    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
-  }
-
-  float waveHeight(vec2 p, float detailFade) {
-    // Two scrolling, differently rotated organic value-noise octaves (zero grid/stripe artifacts)
-    vec2 p1 = mat2(0.86, 0.51, -0.51, 0.86) * p * 0.0085 + vec2(uTime * 0.14, uTime * 0.09);
-    float swell = vnoise(p1);
-
-    vec2 p2 = mat2(0.58, -0.81, 0.81, 0.58) * p * 0.024 + vec2(-uTime * 0.23, uTime * 0.17);
-    float chop = vnoise(p2);
-
-    return mix(swell, swell * 0.62 + chop * 0.38, detailFade);
-  }
-
-  struct WaveSample {
-    vec3 normal;
-    float height;
-    float whitecap;
-    float spec;
-    float sheen;
-    float fresnel;
-  };
-
-  WaveSample evalOcean(vec3 worldPos, float fogDepth) {
-    vec2 p = worldPos.xz;
-    // Fade fine chop smoothly at extreme zoom to avoid aliasing shimmer on Intel UHD
-    float detailFade = 1.0 - smoothstep(2200.0, 6200.0, fogDepth);
-
-    float eps = 3.5;
-    float h = waveHeight(p, detailFade);
-    float hx = waveHeight(p + vec2(eps, 0.0), detailFade);
-    float hz = waveHeight(p + vec2(0.0, eps), detailFade);
-
-    float slopeScale = 2.6 + detailFade * 2.2;
-    vec3 n = normalize(vec3((h - hx) * slopeScale, 1.0, (h - hz) * slopeScale));
-
-    vec3 viewDir = normalize(cameraPosition - worldPos);
-    vec3 halfVec = normalize(uSunDir + viewDir);
-    float ndh = max(dot(n, halfVec), 0.0);
-    float spec = pow(ndh, 42.0) * (0.4 + 0.6 * detailFade);
-    float sheen = pow(ndh, 9.0) * 0.16;
-    float fresnel = pow(1.0 - max(dot(n, viewDir), 0.0), 3.0);
-
-    // Sparse organic whitecaps only where both wave height and secondary breakup noise peak
-    vec2 capUv = mat2(0.76, -0.65, 0.65, 0.76) * p * 0.045 + vec2(uTime * 0.18, -uTime * 0.13);
-    float capN = vnoise(capUv);
-    float whitecap = smoothstep(0.72, 0.95, h * 0.65 + capN * 0.35) * (0.25 + 0.75 * detailFade);
-
-    WaveSample ws;
-    ws.normal = n;
-    ws.height = h;
-    ws.whitecap = whitecap;
-    ws.spec = spec;
-    ws.sheen = sheen;
-    ws.fresnel = fresnel;
-    return ws;
-  }
-`;
 
 const OCEAN_VERTEX_SHADER = `
   varying vec3 vWorldPos;
@@ -293,97 +174,37 @@ const OCEAN_VERTEX_SHADER = `
 `;
 
 /**
- * Upgraded seamless opaque ocean renderer (2 draw calls total, replacing the 4 flat border planes):
- * 1. `ocean-outer`: merged 8-tri opaque border ocean starting at `uMidColor` along map edges
- *    and deepening smoothly offshore to `uDeepColor` with organic value-noise waves.
- * 2. `ocean-coastal`: greedy-merged opaque surface over `BIOME.SEA` cells running the EXACT
- *    same wave shader, color palette, and tone-mapping/sRGB output as `ocean-outer` (zero seam
- *    at x = terrain.width!), plus crisp organic rolling shoreline surf foam and the shared
- *    tri-state radar coverage / sea-clutter shading.
+ * Ultra-lightweight 1-draw-call ocean strictly bounded to the playable `[0..seaMaxX] x [0..depth]` block:
+ * - Only 2 sine calls per pixel (zero noise/hash/pow/normals) for maximum Intel UHD FPS.
+ * - Clean shallow-to-deep ramp, subtle shoreline foam + 1 rolling surf band, zero seam at x=4000.
+ * - Preserves tri-state radar coverage & sea-clutter hatching over `[0..terrain.width]`.
  */
 export function buildOceanMesh(terrain: Terrain, coverageTexture: THREE.DataTexture): OceanMesh {
   const group = new THREE.Group();
   group.name = 'ocean-system';
 
-  const seaY = CONFIG.terrain.seaLevel;
-  const oceanPad = Math.max(4500, terrain.width * 4.5);
-  const sunDir = new THREE.Vector3(
-    CONFIG.render.sunDirection.x,
-    CONFIG.render.sunDirection.y,
-    CONFIG.render.sunDirection.z,
-  ).normalize();
-
+  const waterY = CONFIG.terrain.seaLevel + 0.28;
   const shoreTex = buildShoreDistanceTexture(terrain);
 
   const uTime = { value: 0 };
   const uHasCoverage = { value: 0 };
-  const deepColor = new THREE.Color(0x084c7c);
-  const midColor = new THREE.Color(0x0c6fa3);
-  const shallowColor = new THREE.Color(0x16a3b8);
-  const foamColor = new THREE.Color(0xeef8ff);
-  const fogColor = new THREE.Color(CONFIG.render.skyColor);
-  const worldSize = new THREE.Vector2(terrain.width, terrain.depth);
 
-  const sharedUniforms = () => ({
-    uTime,
-    uSunDir: { value: sunDir },
-    uDeepColor: { value: deepColor },
-    uMidColor: { value: midColor },
-    uShallowColor: { value: shallowColor },
-    uFoamColor: { value: foamColor },
-    uFogColor: { value: fogColor },
-    uFogNear: { value: CONFIG.render.fogNear },
-    uFogFar: { value: CONFIG.render.fogFar },
-    uWorldSize: { value: worldSize },
-  });
-
-  // 1. Merged outer offshore ocean (opaque, 1 draw call, 8 tris)
-  const outerGeom = buildOuterOceanGeometry(terrain.width, terrain.depth, seaY, oceanPad);
-  const outerMat = new THREE.ShaderMaterial({
-    uniforms: sharedUniforms(),
-    depthWrite: true,
-    side: THREE.FrontSide,
-    vertexShader: OCEAN_VERTEX_SHADER,
-    fragmentShader: `
-      ${SHARED_WAVE_GLSL}
-      void main() {
-        WaveSample ws = evalOcean(vWorldPos, vFogDepth);
-
-        // Start cleanly at uMidColor along edgeDist == 0 (matching ocean-coastal) and deepen offshore
-        vec2 clamped = clamp(vWorldPos.xz, vec2(0.0), uWorldSize);
-        float edgeDist = length(vWorldPos.xz - clamped);
-        float deepT = smoothstep(0.0, 2400.0, edgeDist);
-
-        vec3 baseCol = mix(uMidColor, uDeepColor, deepT);
-        baseCol = mix(baseCol * 0.90, baseCol * 1.12, ws.height);
-
-        // Sun sheen, gentle specular glints, sparse organic whitecaps & Fresnel sky tint
-        vec3 col = baseCol + vec3(0.45, 0.72, 0.90) * ws.sheen;
-        col = mix(col, uFoamColor, ws.whitecap * 0.28);
-        col += vec3(1.0, 0.96, 0.88) * ws.spec * 0.65;
-        col = mix(col, uFogColor, ws.fresnel * 0.40);
-
-        float fogFactor = smoothstep(uFogNear, uFogFar, vFogDepth);
-        col = mix(col, uFogColor, fogFactor);
-        gl_FragColor = vec4(col, 1.0);
-        #include <tonemapping_fragment>
-        #include <colorspace_fragment>
-      }
-    `,
-  });
-  const outerMesh = new THREE.Mesh(outerGeom, outerMat);
-  outerMesh.name = 'ocean-outer';
-  outerMesh.frustumCulled = false;
-
-  // 2. Opaque coastal ocean + organic shoreline surf foam + radar coverage overlay (1 draw call)
-  const coastalGeom = buildCoastalSeaGeometry(terrain, seaY + 0.28);
-  const coastalMat = new THREE.ShaderMaterial({
+  const geom = buildPlayableOceanGeometry(terrain, waterY);
+  const mat = new THREE.ShaderMaterial({
     uniforms: {
-      ...sharedUniforms(),
+      uTime,
       uShoreTex: { value: shoreTex },
       uCoverageTex: { value: coverageTexture },
       uHasCoverage,
       uCellSize: { value: terrain.cellSize },
+      uWorldSize: { value: new THREE.Vector2(terrain.width, terrain.depth) },
+      uDeepColor: { value: new THREE.Color(0x085184) },
+      uMidColor: { value: new THREE.Color(0x0c6fa3) },
+      uShallowColor: { value: new THREE.Color(0x16a3b8) },
+      uFoamColor: { value: new THREE.Color(0xeef8ff) },
+      uFogColor: { value: new THREE.Color(CONFIG.render.skyColor) },
+      uFogNear: { value: CONFIG.render.fogNear },
+      uFogFar: { value: CONFIG.render.fogFar },
     },
     transparent: false,
     depthWrite: true,
@@ -393,40 +214,47 @@ export function buildOceanMesh(terrain: Terrain, coverageTexture: THREE.DataText
     side: THREE.FrontSide,
     vertexShader: OCEAN_VERTEX_SHADER,
     fragmentShader: `
+      uniform float uTime;
       uniform sampler2D uShoreTex;
       uniform sampler2D uCoverageTex;
       uniform float uHasCoverage;
       uniform float uCellSize;
-      ${SHARED_WAVE_GLSL}
+      uniform vec2 uWorldSize;
+      uniform vec3 uDeepColor;
+      uniform vec3 uMidColor;
+      uniform vec3 uShallowColor;
+      uniform vec3 uFoamColor;
+      uniform vec3 uFogColor;
+      uniform float uFogNear;
+      uniform float uFogFar;
+      varying vec3 vWorldPos;
+      varying float vFogDepth;
+
       void main() {
-        WaveSample ws = evalOcean(vWorldPos, vFogDepth);
+        float r1 = sin(vWorldPos.x * 0.018 + vWorldPos.z * 0.012 + uTime * 1.1);
+        float r2 = sin(-vWorldPos.x * 0.011 + vWorldPos.z * 0.023 - uTime * 0.85);
+        float ripple = 0.5 + 0.5 * (r1 * 0.6 + r2 * 0.4);
 
         vec2 shoreUv = clamp(vWorldPos.xz / uWorldSize, vec2(0.0), vec2(1.0));
-        float shoreDist = texture2D(uShoreTex, shoreUv).r * ${SHORE_MAX_CELLS.toFixed(1)};
+        float insideMap = step(vWorldPos.x, uWorldSize.x);
+        float shoreDist = mix(${SHORE_MAX_CELLS.toFixed(1)}, texture2D(uShoreTex, shoreUv).r * ${SHORE_MAX_CELLS.toFixed(1)}, insideMap);
 
-        // Shallow turquoise near coast -> exact uMidColor by shoreDist >= 16 (seamless with ocean-outer!)
-        float coastT = smoothstep(0.0, 16.0, shoreDist);
-        vec3 baseCol = mix(uShallowColor, uMidColor, coastT);
-        baseCol = mix(baseCol * 0.90, baseCol * 1.12, ws.height);
+        // Shallow turquoise near shore -> mid blue by shoreDist 16 -> gentle deeper offshore east of x=4000
+        vec3 baseCol = mix(uShallowColor, uMidColor, smoothstep(0.0, 16.0, shoreDist));
+        float eastT = smoothstep(0.0, 1600.0, max(0.0, vWorldPos.x - uWorldSize.x));
+        baseCol = mix(baseCol, uDeepColor, eastT);
+        vec3 col = baseCol * mix(0.95, 1.05, ripple);
 
-        vec3 col = baseCol + vec3(0.45, 0.72, 0.90) * ws.sheen;
-        col = mix(col, uFoamColor, ws.whitecap * 0.28);
-        col += vec3(1.0, 0.96, 0.88) * ws.spec * 0.65;
-        col = mix(col, uFogColor, ws.fresnel * 0.40);
+        // Crisp shoreline edge foam + 1 subtle rolling surf line
+        float edgeFoam = smoothstep(2.0, 0.0, shoreDist) * 0.65;
+        float surfLine = smoothstep(0.76, 0.96, 0.5 + 0.5 * sin(shoreDist * 1.8 + uTime * 2.0))
+          * smoothstep(6.0, 1.0, shoreDist)
+          * 0.32;
+        col = mix(col, uFoamColor, clamp(edgeFoam + surfLine, 0.0, 1.0));
 
-        // Organic noise-perturbed shoreline surf foam & two shoreward-rolling wave crests
-        float j = (vnoise(vWorldPos.xz * 0.025 + vec2(uTime * 0.15)) - 0.5) * 1.4;
-        float edgeFoam = smoothstep(1.9, 0.0, shoreDist + j * 0.45) * 0.88;
-        float surfWave = 0.5 + 0.5 * sin((shoreDist + j) * 1.9 + uTime * 2.4);
-        float surfBand = smoothstep(0.56, 0.92, surfWave)
-          * smoothstep(7.5, 1.2, shoreDist)
-          * smoothstep(0.15, 0.9, shoreDist);
-        float foam = clamp(edgeFoam + surfBand * 0.72, 0.0, 1.0);
-        col = mix(col, uFoamColor, foam);
-
-        // Reapply tri-state radar coverage / sea-clutter shading (matches terrainMesh.ts)
+        // Preserve tri-state radar coverage / sea-clutter shading uniformly across playable sea
         if (uHasCoverage > 0.5) {
-          float cov = texture2D(uCoverageTex, shoreUv).r;
+          float cov = vWorldPos.x <= uWorldSize.x ? texture2D(uCoverageTex, shoreUv).r : 0.0;
           if (cov > 0.75) {
             col = mix(col, vec3(0.22, 0.78, 0.98), 0.24);
           } else if (cov > 0.25) {
@@ -446,12 +274,12 @@ export function buildOceanMesh(terrain: Terrain, coverageTexture: THREE.DataText
       }
     `,
   });
-  const coastalMesh = new THREE.Mesh(coastalGeom, coastalMat);
-  coastalMesh.name = 'ocean-coastal';
-  coastalMesh.renderOrder = 1;
-  coastalMesh.frustumCulled = true;
 
-  group.add(outerMesh, coastalMesh);
+  const oceanMesh = new THREE.Mesh(geom, mat);
+  oceanMesh.name = 'ocean-water';
+  oceanMesh.renderOrder = 1;
+  oceanMesh.frustumCulled = true;
+  group.add(oceanMesh);
 
   return {
     group,
@@ -464,10 +292,8 @@ export function buildOceanMesh(terrain: Terrain, coverageTexture: THREE.DataText
       uHasCoverage.value = enabled ? 1 : 0;
     },
     dispose() {
-      outerGeom.dispose();
-      outerMat.dispose();
-      coastalGeom.dispose();
-      coastalMat.dispose();
+      geom.dispose();
+      mat.dispose();
       shoreTex.dispose();
     },
   };
