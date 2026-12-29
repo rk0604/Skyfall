@@ -1,9 +1,9 @@
 /**
  * Zero-allocation uniform 2D spatial hash grid for fast O(1) local target
- * searches across jets, missiles, ships, and defence units (Milestone 9A).
+ * searches across jets, missiles, ships, and defence units (Milestone 9A / 11A).
  *
- * Buckets are pre-allocated once and cleared by resetting `.length = 0`, so
- * rebuilding the grid every 10 Hz AI tick creates zero garbage.
+ * Uses pre-allocated typed arrays (`xs`, `zs`) indexed by entity ID instead of
+ * `Map` lookups so rebuilding and querying every 10 Hz tick creates zero garbage.
  */
 export class SpatialGrid {
   readonly cols: number;
@@ -11,27 +11,41 @@ export class SpatialGrid {
   readonly cellW: number;
   readonly cellD: number;
   private readonly buckets: number[][];
-  private readonly xs: Map<number, number> = new Map();
-  private readonly zs: Map<number, number> = new Map();
+  private xs: Float32Array;
+  private zs: Float32Array;
 
   constructor(
     readonly width: number,
     readonly depth: number,
     cellsPerAxis = 16,
+    initialIdCapacity = 512,
   ) {
     this.cols = Math.max(1, cellsPerAxis);
     this.rows = Math.max(1, cellsPerAxis);
     this.cellW = width / this.cols;
     this.cellD = depth / this.rows;
     this.buckets = Array.from({ length: this.cols * this.rows }, () => []);
+    const cap = Math.max(64, initialIdCapacity);
+    this.xs = new Float32Array(cap);
+    this.zs = new Float32Array(cap);
+  }
+
+  private ensureCapacity(id: number): void {
+    if (id < this.xs.length) return;
+    let nextCap = this.xs.length * 2;
+    while (nextCap <= id) nextCap *= 2;
+    const nextXs = new Float32Array(nextCap);
+    const nextZs = new Float32Array(nextCap);
+    nextXs.set(this.xs);
+    nextZs.set(this.zs);
+    this.xs = nextXs;
+    this.zs = nextZs;
   }
 
   clear(): void {
     for (let i = 0; i < this.buckets.length; i++) {
       this.buckets[i].length = 0;
     }
-    this.xs.clear();
-    this.zs.clear();
   }
 
   private clampCol(x: number): number {
@@ -45,10 +59,12 @@ export class SpatialGrid {
   }
 
   insert(id: number, x: number, z: number): void {
+    if (id < 0) return;
+    this.ensureCapacity(id);
     const idx = this.clampRow(z) * this.cols + this.clampCol(x);
     this.buckets[idx].push(id);
-    this.xs.set(id, x);
-    this.zs.set(id, z);
+    this.xs[id] = x;
+    this.zs[id] = z;
   }
 
   /**
@@ -61,6 +77,8 @@ export class SpatialGrid {
     const maxC = this.clampCol(x + radius);
     const minR = this.clampRow(z - radius);
     const maxR = this.clampRow(z + radius);
+    const xs = this.xs;
+    const zs = this.zs;
     let found = 0;
 
     for (let r = minR; r <= maxR; r++) {
@@ -69,8 +87,8 @@ export class SpatialGrid {
         const bucket = this.buckets[rowOff + c];
         for (let i = 0; i < bucket.length; i++) {
           const id = bucket[i];
-          const dx = (this.xs.get(id) ?? 0) - x;
-          const dz = (this.zs.get(id) ?? 0) - z;
+          const dx = xs[id] - x;
+          const dz = zs[id] - z;
           if (dx * dx + dz * dz <= rSq) {
             outIds.push(id);
             found++;
