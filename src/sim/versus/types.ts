@@ -59,6 +59,7 @@ export interface VersusUnit {
   eyeHeight: number;
   ammo: number;
   maxAmmo: number;
+  reloadTimer: number;
   weaponCooldown: number;
   orderKind: VersusOrderKind;
   orderTargetId: number;
@@ -80,17 +81,26 @@ export interface VersusProjectile {
   speed: number;
   damage: number;
   targetUnitId: number;
+  targetProjId: number;
   targetPos: Vec3;
   age: number;
   maxAge: number;
   hitRadius: number;
+  detectedBySouth: boolean;
+  detectedByNorth: boolean;
 }
 
 export interface VersusSideState {
   readonly side: VersusSide;
   budget: number;
   incomePerSec: number;
+  portTimer: number;
+  portPayouts: number;
   capitalUnitId: number;
+  airportUnitId: number;
+  portUnitId: number;
+  powerUnitId: number;
+  depotUnitId: number;
   unitsDestroyed: number;
   unitsLost: number;
 }

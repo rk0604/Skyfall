@@ -20,6 +20,7 @@ function createEmptyUnit(): VersusUnit {
     eyeHeight: 0,
     ammo: 0,
     maxAmmo: 0,
+    reloadTimer: 0,
     weaponCooldown: 0,
     orderKind: 'idle',
     orderTargetId: -1,
@@ -42,10 +43,13 @@ function createEmptyProjectile(): VersusProjectile {
     speed: 0,
     damage: 1,
     targetUnitId: -1,
+    targetProjId: -1,
     targetPos: { x: 0, y: 0, z: 0 },
     age: 0,
     maxAge: 10,
     hitRadius: 10,
+    detectedBySouth: false,
+    detectedByNorth: false,
   };
 }
 
@@ -91,6 +95,7 @@ export class UnitPool {
         u.active = true;
         u.id = id;
         u.speed = 0;
+        u.reloadTimer = 0;
         u.weaponCooldown = 0;
         u.orderKind = 'idle';
         u.orderTargetId = -1;
@@ -161,6 +166,9 @@ export class ProjectilePool {
         p.id = this.nextId++;
         p.age = 0;
         p.targetUnitId = -1;
+        p.targetProjId = -1;
+        p.detectedBySouth = false;
+        p.detectedByNorth = false;
         this.activeCount++;
         return p;
       }
@@ -173,6 +181,9 @@ export class ProjectilePool {
     p.active = false;
     p.id = -1;
     p.targetUnitId = -1;
+    p.targetProjId = -1;
+    p.detectedBySouth = false;
+    p.detectedByNorth = false;
     this.activeCount = Math.max(0, this.activeCount - 1);
   }
 

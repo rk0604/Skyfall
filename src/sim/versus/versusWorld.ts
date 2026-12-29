@@ -2,7 +2,7 @@ import { CONFIG } from '../../config';
 import { hasLineOfSight } from '../los';
 import { mulberry32 } from '../rng';
 import { SpatialGrid } from '../spatialGrid';
-import { heightAt, type Terrain } from '../terrain';
+import { BIOME, biomeAt, heightAt, type Terrain } from '../terrain';
 import type { Vec3 } from '../vec3';
 import type { CommandResult, VersusCommand } from './commands';
 import { ProjectilePool, UnitPool } from './pools';
@@ -98,7 +98,13 @@ export function createVersusWorld(
       side: 'south',
       budget: CONFIG.versus.startingBudget,
       incomePerSec: CONFIG.versus.baseIncomePerSec,
+      portTimer: 0,
+      portPayouts: 0,
       capitalUnitId: -1,
+      airportUnitId: -1,
+      portUnitId: -1,
+      powerUnitId: -1,
+      depotUnitId: -1,
       unitsDestroyed: 0,
       unitsLost: 0,
     },
@@ -106,7 +112,13 @@ export function createVersusWorld(
       side: 'north',
       budget: CONFIG.versus.startingBudget,
       incomePerSec: CONFIG.versus.baseIncomePerSec,
+      portTimer: 0,
+      portPayouts: 0,
       capitalUnitId: -1,
+      airportUnitId: -1,
+      portUnitId: -1,
+      powerUnitId: -1,
+      depotUnitId: -1,
       unitsDestroyed: 0,
       unitsLost: 0,
     },
@@ -172,9 +184,12 @@ export function spawnVersusUnit(
   u.detectedBySouth = owner === 'south';
   u.detectedByNorth = owner === 'north';
 
-  if (kind === 'capital') {
-    getSideState(world, owner).capitalUnitId = u.id;
-  }
+  const sideSt = getSideState(world, owner);
+  if (kind === 'capital') sideSt.capitalUnitId = u.id;
+  else if (kind === 'airport') sideSt.airportUnitId = u.id;
+  else if (kind === 'port') sideSt.portUnitId = u.id;
+  else if (kind === 'power-plant') sideSt.powerUnitId = u.id;
+  else if (kind === 'depot') sideSt.depotUnitId = u.id;
   return u;
 }
 
@@ -217,6 +232,30 @@ export function applyVersusCommand(world: VersusWorld, cmd: VersusCommand): Comm
       }
       if (sideState.budget < spec.cost) {
         return { ok: false, reason: `Insufficient funds (need $${spec.cost})` };
+      }
+      // 11C Territory & facility build guards
+      if (spec.domain === 'static') {
+        if (cmd.side === 'south' && cmd.z < 2040) {
+          return { ok: false, reason: 'Static buildings must be placed on South half (z >= 2040)' };
+        }
+        if (cmd.side === 'north' && cmd.z > 1960) {
+          return { ok: false, reason: 'Static buildings must be placed on North half (z <= 1960)' };
+        }
+        if (cmd.x < world.terrain.width && biomeAt(world.terrain, cmd.x, cmd.z) === BIOME.SEA) {
+          return { ok: false, reason: 'Cannot build static units in the sea' };
+        }
+      } else if (spec.domain === 'air') {
+        const ap = world.units.getById(sideState.airportUnitId);
+        if (!ap || ap.owner !== cmd.side) {
+          return { ok: false, reason: 'Airbase destroyed — cannot launch new aircraft' };
+        }
+      } else if (spec.domain === 'sea') {
+        const inSea =
+          cmd.x >= 3540 ||
+          (cmd.x < world.terrain.width && biomeAt(world.terrain, cmd.x, cmd.z) === BIOME.SEA);
+        if (!inSea) {
+          return { ok: false, reason: 'Ships must be deployed in navigable sea' };
+        }
       }
       if (spec.capGroup !== 'none') {
         const cap = CONFIG.versus.caps[spec.capGroup];
@@ -369,6 +408,26 @@ export function getVisibleUnitIdsForSide(
   return count;
 }
 
+/** Populate `outIndices` with pool indices of projectiles visible to `side` (zero allocations). */
+export function getVisibleProjectilesForSide(
+  world: VersusWorld,
+  side: VersusSide,
+  outIndices: number[],
+): number {
+  outIndices.length = 0;
+  const projs = world.projectiles.items;
+  let count = 0;
+  for (let i = 0; i < projs.length; i++) {
+    const p = projs[i];
+    if (!p.active) continue;
+    if (p.owner === side || (side === 'south' ? p.detectedBySouth : p.detectedByNorth)) {
+      outIndices.push(i);
+      count++;
+    }
+  }
+  return count;
+}
+
 /** Inline zero-allocation swept sphere-vs-sphere distance check (returns true on hit). */
 function sweptHitScalar(
   ax0: number, ay0: number, az0: number,
@@ -420,6 +479,15 @@ function updateSensorsAndGrid(world: VersusWorld): void {
   const scratch = world.sensorScratch;
   const eyeA = world.eyeA;
   const eyeB = world.eyeB;
+  const projs = world.projectiles.items;
+
+  // Reset hostile strike missile detection flags before 10 Hz sensor sweep
+  for (let i = 0; i < projs.length; i++) {
+    const p = projs[i];
+    if (!p.active) continue;
+    p.detectedBySouth = p.owner === 'south';
+    p.detectedByNorth = p.owner === 'north';
+  }
 
   for (let i = 0; i < items.length; i++) {
     const obs = items[i];
@@ -446,6 +514,22 @@ function updateSensorsAndGrid(world: VersusWorld): void {
         else tgt.detectedByNorth = true;
       }
     }
+
+    // 11C: Detect opposing airborne strike missiles with shared hasLineOfSight
+    const rangeSq = obs.sensorRange * obs.sensorRange;
+    for (let j = 0; j < projs.length; j++) {
+      const p = projs[j];
+      if (!p.active || p.owner === obs.owner || p.kind !== 'strike') continue;
+      if (obs.owner === 'south' && p.detectedBySouth) continue;
+      if (obs.owner === 'north' && p.detectedByNorth) continue;
+      const dx = p.pos.x - obs.pos.x;
+      const dz = p.pos.z - obs.pos.z;
+      if (dx * dx + dz * dz > rangeSq) continue;
+      if (hasLineOfSight(world.terrain, eyeA, p.pos, obs.sensorRange)) {
+        if (obs.owner === 'south') p.detectedBySouth = true;
+        else p.detectedByNorth = true;
+      }
+    }
   }
 }
 
@@ -467,6 +551,28 @@ function applyDamageToUnit(world: VersusWorld, target: VersusUnit, damage: numbe
   }
 }
 
+function stepSideEconomy(world: VersusWorld, st: VersusSideState, dt: number): number {
+  const econ = CONFIG.versus.economy;
+  const cap = world.units.getById(st.capitalUnitId);
+  const pwr = world.units.getById(st.powerUnitId);
+  const port = world.units.getById(st.portUnitId);
+
+  const cityInc = cap ? econ.cityIncomePerSec * (cap.hp / Math.max(1, cap.maxHp)) : 0;
+  const powerInc = pwr ? econ.powerIncomePerSec * (pwr.hp / Math.max(1, pwr.maxHp)) : 0;
+  st.incomePerSec = cityInc + powerInc;
+  st.budget += st.incomePerSec * dt;
+
+  if (port) {
+    st.portTimer += dt;
+    if (st.portTimer >= econ.portCycleSec) {
+      st.portTimer -= econ.portCycleSec;
+      st.budget += econ.portPayoutAmount;
+      st.portPayouts += 1;
+    }
+  }
+  return pwr && pwr.hp >= pwr.maxHp ? 1.0 : econ.damagedPowerReloadMult;
+}
+
 /**
  * Advance the headless Versus simulation by one fixed timestep `dt` (zero per-tick allocations).
  */
@@ -475,8 +581,10 @@ export function stepVersusWorld(world: VersusWorld, dt: number): void {
 
   world.time += dt;
   world.tickCount++;
-  world.south.budget += world.south.incomePerSec * dt;
-  world.north.budget += world.north.incomePerSec * dt;
+  const southReloadMult = stepSideEconomy(world, world.south, dt);
+  const northReloadMult = stepSideEconomy(world, world.north, dt);
+  const southDepotOk = world.units.getById(world.south.depotUnitId) !== null;
+  const northDepotOk = world.units.getById(world.north.depotUnitId) !== null;
 
   // 10 Hz spatial grid rebuild + two-sided shared hasLineOfSight fog-of-war pass
   const sensorInterval = 1 / CONFIG.versus.sensorHz;
@@ -500,6 +608,24 @@ export function stepVersusWorld(world: VersusWorld, dt: number): void {
 
     if (u.weaponCooldown > 0) {
       u.weaponCooldown = Math.max(0, u.weaponCooldown - dt);
+    }
+
+    // 11C Depot-linked ammo reloading (slowed when Power Plant is damaged/destroyed)
+    if (u.maxAmmo > 0 && u.ammo < u.maxAmmo) {
+      const isLauncher = u.kind.startsWith('sam-') || u.kind === 'strike-launcher';
+      const depotOk = u.owner === 'south' ? southDepotOk : northDepotOk;
+      if (isLauncher && depotOk) {
+        const pwrMult = u.owner === 'south' ? southReloadMult : northReloadMult;
+        const reloadReq =
+          u.kind === 'strike-launcher'
+            ? CONFIG.versus.economy.strikeReloadSec
+            : CONFIG.versus.economy.samReloadSec;
+        u.reloadTimer += dt * pwrMult;
+        if (u.reloadTimer >= reloadReq) {
+          u.reloadTimer -= reloadReq;
+          u.ammo++;
+        }
+      }
     }
 
     // Mobile unit steering toward order position (in-place mutations only)
@@ -548,12 +674,36 @@ export function stepVersusWorld(world: VersusWorld, dt: number): void {
     if (!w || u.weaponCooldown > 0 || u.ammo <= 0) continue;
 
     let fireTargetId = -1;
+    let fireTargetProjId = -1;
     let tx = 0;
     let ty = 0;
     let tz = 0;
     let hasTarget = false;
 
-    if (u.orderKind === 'attack-pos') {
+    // 11C: SAMs, Rafales & Large Destroyers prioritize intercepting detected hostile strike missiles!
+    const canInterceptAir =
+      w.kind === 'sam' || w.kind === 'aam' || w.kind === 'aa-sam';
+    if (canInterceptAir) {
+      const projs = world.projectiles.items;
+      let bestProjDistSq = w.range * w.range;
+      for (let j = 0; j < projs.length; j++) {
+        const ep = projs[j];
+        if (!ep.active || ep.owner === u.owner || ep.kind !== 'strike') continue;
+        const seen = u.owner === 'south' ? ep.detectedBySouth : ep.detectedByNorth;
+        if (!seen) continue;
+        const dSq = (ep.pos.x - u.pos.x) ** 2 + (ep.pos.z - u.pos.z) ** 2;
+        if (dSq < bestProjDistSq) {
+          bestProjDistSq = dSq;
+          fireTargetProjId = ep.id;
+          tx = ep.pos.x;
+          ty = ep.pos.y;
+          tz = ep.pos.z;
+          hasTarget = true;
+        }
+      }
+    }
+
+    if (!hasTarget && u.orderKind === 'attack-pos') {
       const distSq = (u.orderPos.x - u.pos.x) ** 2 + (u.orderPos.z - u.pos.z) ** 2;
       if (distSq <= w.range * w.range) {
         tx = u.orderPos.x;
@@ -562,7 +712,7 @@ export function stepVersusWorld(world: VersusWorld, dt: number): void {
         hasTarget = true;
         u.orderKind = 'idle';
       }
-    } else if (u.orderKind === 'attack-unit') {
+    } else if (!hasTarget && u.orderKind === 'attack-unit') {
       const tgt = world.units.getById(u.orderTargetId);
       if (
         tgt &&
@@ -579,7 +729,7 @@ export function stepVersusWorld(world: VersusWorld, dt: number): void {
           hasTarget = true;
         }
       }
-    } else {
+    } else if (!hasTarget) {
       // Auto-acquire nearest detected hostile target in allowed domain via SpatialGrid
       query.length = 0;
       world.grid.queryRadius(u.pos.x, u.pos.z, w.range, query);
@@ -629,10 +779,13 @@ export function stepVersusWorld(world: VersusWorld, dt: number): void {
     proj.vel.z = (dz / len) * w.projectileSpeed;
     proj.damage = w.damage;
     proj.targetUnitId = fireTargetId;
+    proj.targetProjId = fireTargetProjId;
+    proj.detectedBySouth = u.owner === 'south';
+    proj.detectedByNorth = u.owner === 'north';
     proj.targetPos.x = tx;
     proj.targetPos.y = ty;
     proj.targetPos.z = tz;
-    proj.maxAge = Math.min(20, len / Math.max(40, w.projectileSpeed) + 2.5);
+    proj.maxAge = Math.min(24, len / Math.max(40, w.projectileSpeed) + 3.0);
     proj.hitRadius = w.hitRadius;
 
     u.ammo--;
@@ -655,6 +808,51 @@ export function stepVersusWorld(world: VersusWorld, dt: number): void {
     p.prevPos.y = p.pos.y;
     p.prevPos.z = p.pos.z;
 
+    // 11C: Interceptor homing on hostile strike missile
+    if (p.targetProjId >= 0) {
+      let targetProj = null;
+      for (let j = 0; j < projs.length; j++) {
+        const cand = projs[j];
+        if (cand.active && cand.id === p.targetProjId && cand.owner !== p.owner) {
+          targetProj = cand;
+          break;
+        }
+      }
+      if (targetProj) {
+        const dx = targetProj.pos.x - p.pos.x;
+        const dy = targetProj.pos.y - p.pos.y;
+        const dz = targetProj.pos.z - p.pos.z;
+        const len = Math.hypot(dx, dy, dz) || 1;
+        const blend = Math.min(1, dt * 8);
+        const nx = p.vel.x + ((dx / len) * p.speed - p.vel.x) * blend;
+        const ny = p.vel.y + ((dy / len) * p.speed - p.vel.y) * blend;
+        const nz = p.vel.z + ((dz / len) * p.speed - p.vel.z) * blend;
+        const nLen = Math.hypot(nx, ny, nz) || 1;
+        p.vel.x = (nx / nLen) * p.speed;
+        p.vel.y = (ny / nLen) * p.speed;
+        p.vel.z = (nz / nLen) * p.speed;
+
+        p.pos.x += p.vel.x * dt;
+        p.pos.y += p.vel.y * dt;
+        p.pos.z += p.vel.z * dt;
+
+        if (
+          sweptHitScalar(
+            p.prevPos.x, p.prevPos.y, p.prevPos.z,
+            p.pos.x, p.pos.y, p.pos.z,
+            targetProj.prevPos.x, targetProj.prevPos.y, targetProj.prevPos.z,
+            targetProj.pos.x, targetProj.pos.y, targetProj.pos.z,
+            p.hitRadius + targetProj.hitRadius + 10,
+          )
+        ) {
+          world.projectiles.release(targetProj);
+          world.projectiles.release(p);
+        }
+        continue;
+      }
+      p.targetProjId = -1;
+    }
+
     // Gentle homing if tracking an active target unit
     if (p.targetUnitId >= 0) {
       const tgt = world.units.getById(p.targetUnitId);
@@ -672,6 +870,14 @@ export function stepVersusWorld(world: VersusWorld, dt: number): void {
         p.vel.y = (ny / nLen) * p.speed;
         p.vel.z = (nz / nLen) * p.speed;
       }
+    }
+
+    // Strike missiles cruise at ~95 m over central ridges, then dive in final 350 m
+    if (p.kind === 'strike') {
+      const dRem = Math.hypot(p.targetPos.x - p.pos.x, p.targetPos.z - p.pos.z);
+      const goalY = dRem > 350 ? 95 : p.targetPos.y;
+      const dy = goalY - p.pos.y;
+      p.vel.y += (Math.max(-p.speed * 0.45, Math.min(p.speed * 0.45, dy * 1.4)) - p.vel.y) * Math.min(1, dt * 4);
     }
 
     p.pos.x += p.vel.x * dt;

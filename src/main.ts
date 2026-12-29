@@ -20,6 +20,7 @@ import { Stress9View } from './render/stress9View';
 import { buildTerrainChunksAsync } from './render/terrainMesh';
 import { UnitIconView } from './render/unitIcons';
 import { UnitView } from './render/unitView';
+import { VersusView } from './render/versusView';
 import {
   getInterceptorDef,
   getRadarDef,
@@ -44,6 +45,15 @@ import { SHIP_CLASS_LIST, type ShipClassId } from './sim/naval';
 import { Stress9Scenario } from './sim/stress9';
 import { workingCraneCount } from './sim/port';
 import { generateTerrainAsync, pickTerrainRay } from './sim/terrain';
+import { generateVersusTerrain } from './sim/versus/versusTerrain';
+import type { VersusUnitKind } from './sim/versus/types';
+import {
+  applyVersusCommand,
+  createVersusWorld,
+  initializeVersusBases,
+  stepVersusWorld,
+  type VersusWorld,
+} from './sim/versus/versusWorld';
 import {
   ammoRemainingByVariant,
   buyAirUnit,
@@ -180,6 +190,7 @@ async function bootstrap(): Promise<void> {
   const cameraDirector = new CameraDirector();
   const cityEffects = new CityEffectsView();
   const blobShadows = new BlobShadowView();
+  const versusView = new VersusView();
   scene.add(
     missileView.group,
     unitView.group,
@@ -194,7 +205,15 @@ async function bootstrap(): Promise<void> {
     airForceView.group,
     cityEffects.group,
     blobShadows.mesh,
+    versusView.group,
   );
+
+  let gameMode: 'defence' | 'versus' = 'defence';
+  let versusWorld: VersusWorld | null = null;
+  let versusBuildTool: VersusUnitKind | null = null;
+  const versusSelectedIds = new Set<number>();
+  let versusAccumulator = 0;
+  let shiftHeld = false;
 
   let setupTool: SetupTool = { kind: 'radar', variantId: 'search' };
   let waveRoadMode = false;
@@ -387,6 +406,80 @@ async function bootstrap(): Promise<void> {
       }
     },
     onClick: (clientX, clientY) => {
+      if (gameMode === 'versus' && versusWorld) {
+        if (versusBuildTool) {
+          const pt = pickTerrain(clientX, clientY);
+          if (!pt) return;
+          const res = applyVersusCommand(versusWorld, {
+            type: 'BUILD_UNIT',
+            side: 'south',
+            kind: versusBuildTool,
+            x: pt.x,
+            z: pt.z,
+          });
+          if (res.ok) {
+            showToast(`Built ${CONFIG.versus.unitSpecs[versusBuildTool].name}`, true);
+          } else if (res.reason) {
+            showToast(res.reason);
+          }
+          updateUI();
+          return;
+        }
+        const picked = versusView.pickVisibleUnit(
+          clientX,
+          clientY,
+          rig.camera,
+          renderer.domElement,
+          versusWorld,
+          'south',
+          1,
+        );
+        if (picked && picked.owner === 'south') {
+          if (!shiftHeld) versusSelectedIds.clear();
+          versusSelectedIds.add(picked.id);
+          showToast(`Selected ${versusSelectedIds.size} unit(s) — click enemy/map to order`, true);
+          updateUI();
+          return;
+        }
+        if (picked && picked.owner === 'north' && versusSelectedIds.size > 0) {
+          const res = applyVersusCommand(versusWorld, {
+            type: 'ATTACK_UNIT',
+            side: 'south',
+            unitIds: Array.from(versusSelectedIds),
+            targetUnitId: picked.id,
+          });
+          if (res.ok) showToast(`Attacking enemy ${picked.kind}!`, true);
+          else if (res.reason) showToast(res.reason);
+          updateUI();
+          return;
+        }
+        if (versusSelectedIds.size > 0) {
+          const pt = pickTerrain(clientX, clientY);
+          if (pt) {
+            const ids = Array.from(versusSelectedIds);
+            const hasStrike = ids.some((id) => versusWorld!.units.getById(id)?.kind === 'strike-launcher');
+            const cmdType = hasStrike ? 'ATTACK_POS' : 'MOVE_GROUP';
+            const res = applyVersusCommand(versusWorld, {
+              type: cmdType,
+              side: 'south',
+              unitIds: ids,
+              x: pt.x,
+              z: pt.z,
+            });
+            if (res.ok) {
+              showToast(hasStrike ? 'Strike salvo launched!' : 'Group moving to waypoint', true);
+            } else if (res.reason) {
+              showToast(res.reason);
+            }
+            updateUI();
+            return;
+          }
+        }
+        versusSelectedIds.clear();
+        updateUI();
+        return;
+      }
+
       // Road & bridge click-to-place works in BOTH setup and mid-wave!
       if (isRoadModeActive()) {
         const raw = pickTerrain(clientX, clientY);
@@ -709,7 +802,27 @@ async function bootstrap(): Promise<void> {
       <button class="mini-btn" id="btn-new-map" type="button" title="Generate a new seeded map with fresh mountains, passes & river">New Map</button>
     </div>
 
-    <div class="side-section stats-section">
+    <div class="side-section" id="versus-panel" style="display:none">
+      <div class="budget-row">
+        <span class="hud-label">South Budget</span>
+        <strong class="budget-val" id="vs-budget-pill">$1800</strong>
+      </div>
+      <div class="biome-legend" id="vs-status-line">South Cap 24/24 · North Cap 24/24</div>
+      <div class="biome-legend" id="vs-income-line">Income +$11/s · Port 28s</div>
+      <button class="side-tool-btn" id="vs-btn-select" type="button"><span>[0] Order / Select (Shift multi)</span></button>
+      <div class="group-heading"><span>Build Units (South Side)</span></div>
+      <div class="btn-stack" id="vs-build-btns">
+        ${(['radar-search', 'sam-short', 'sam-long', 'sam-high', 'strike-launcher', 'rafale', 'awacs', 'dd-small', 'dd-medium', 'dd-large', 'carrier'] as const)
+          .map(
+            (k) =>
+              `<button class="side-tool-btn vs-build-btn" data-vs-kind="${k}" type="button"><span>${CONFIG.versus.unitSpecs[k].name}</span><span class="price-tag">$${CONFIG.versus.unitSpecs[k].cost}</span></button>`,
+          )
+          .join('')}
+      </div>
+      <div class="biome-legend" id="vs-selected-info">Select unit → click enemy or map</div>
+    </div>
+
+    <div class="side-section stats-section" id="defence-stats-section">
       <div class="stat-line">
         <span class="hud-label">City Health</span>
         <div class="health-pips" id="hud-health-pips"></div>
@@ -849,6 +962,7 @@ async function bootstrap(): Promise<void> {
   const topRightEl = document.createElement('div');
   topRightEl.className = 'top-right-bar';
   topRightEl.innerHTML = `
+    <button class="hud-btn" id="btn-mode" type="button">[M] Mode: Defence</button>
     <button class="hud-btn" id="btn-perf" type="button">[P] Perf</button>
     <button class="hud-btn" id="btn-graphics" type="button">[G] Graphics: High</button>
     <button class="hud-btn" id="btn-autofire" type="button">[T] Auto-Fire: OFF</button>
@@ -903,7 +1017,89 @@ async function bootstrap(): Promise<void> {
   );
   const waveIcBtns = Array.from(sidebarEl.querySelectorAll<HTMLButtonElement>('.wave-ic-btn'));
 
+  const btnMode = topRightEl.querySelector<HTMLButtonElement>('#btn-mode')!;
   const btnPerf = topRightEl.querySelector<HTMLButtonElement>('#btn-perf')!;
+  const defenceStatsSection = sidebarEl.querySelector<HTMLDivElement>('#defence-stats-section')!;
+  const versusPanel = sidebarEl.querySelector<HTMLDivElement>('#versus-panel')!;
+  const vsBudgetPill = sidebarEl.querySelector<HTMLElement>('#vs-budget-pill')!;
+  const vsStatusLine = sidebarEl.querySelector<HTMLElement>('#vs-status-line')!;
+  const vsIncomeLine = sidebarEl.querySelector<HTMLElement>('#vs-income-line')!;
+  const vsSelectedInfo = sidebarEl.querySelector<HTMLElement>('#vs-selected-info')!;
+  const vsBtnSelect = sidebarEl.querySelector<HTMLButtonElement>('#vs-btn-select')!;
+  const vsBuildBtns = Array.from(sidebarEl.querySelectorAll<HTMLButtonElement>('.vs-build-btn'));
+
+  vsBtnSelect.addEventListener('click', () => {
+    versusBuildTool = null;
+    vsBuildBtns.forEach((b) => b.classList.remove('active'));
+    vsBtnSelect.classList.add('active');
+  });
+  for (const b of vsBuildBtns) {
+    const k = b.dataset.vsKind as VersusUnitKind;
+    b.addEventListener('click', () => {
+      versusBuildTool = k;
+      vsBuildBtns.forEach((x) => x.classList.toggle('active', x === b));
+      vsBtnSelect.classList.remove('active');
+    });
+  }
+
+  function setDefenceViewsVisible(vis: boolean): void {
+    missileView.group.visible = vis;
+    unitView.group.visible = vis;
+    unitIconView.mesh.visible = vis;
+    interceptorView.group.visible = vis;
+    roadView.group.visible = vis;
+    facilitiesView.group.visible = vis;
+    cityView.group.visible = vis;
+    portView.group.visible = vis;
+    navalView.group.visible = vis;
+    airForceView.group.visible = vis;
+    cityEffects.group.visible = vis;
+    blobShadows.mesh.visible = vis;
+    versusView.group.visible = !vis;
+  }
+
+  async function toggleGameMode(): Promise<void> {
+    if (isRebuildingMap || benchRunner.active) return;
+    isRebuildingMap = true;
+    const nextMode = gameMode === 'defence' ? 'versus' : 'defence';
+    setLoadingProgress(0.08, nextMode === 'versus' ? 'Generating mirrored Versus map...' : 'Returning to Defence mode...');
+    loadingEl.classList.remove('hidden');
+    await new Promise((r) => requestAnimationFrame(r));
+    try {
+      if (nextMode === 'versus') {
+        const map = generateVersusTerrain(terrain.seed);
+        const newChunks = await buildTerrainChunksAsync(map.terrain, (frac, msg) => {
+          setLoadingProgress(0.22 + frac * 0.78, msg);
+        });
+        terrain = map.terrain;
+        builtScene.replaceTerrain(map.terrain, newChunks);
+        builtScene.ocean.setCoverageEnabled(false);
+        versusWorld = createVersusWorld(map.terrain, map.terrain.seed);
+        initializeVersusBases(versusWorld, map);
+        versusSelectedIds.clear();
+        versusBuildTool = null;
+        gameMode = 'versus';
+        setDefenceViewsVisible(false);
+        const colRgba = builtScene.terrainChunks.colorTexture.image.data as Uint8Array;
+        minimap?.setTerrain(map.terrain, colRgba);
+        showToast('Versus Mode active — build on South half, destroy North Capital!', true);
+      } else {
+        await regenerateMap(CONFIG.terrain.seed);
+        versusWorld = null;
+        versusSelectedIds.clear();
+        versusBuildTool = null;
+        gameMode = 'defence';
+        setDefenceViewsVisible(true);
+      }
+      btnMode.textContent = gameMode === 'versus' ? '[M] Mode: Versus' : '[M] Mode: Defence';
+      btnMode.classList.toggle('active-toggle', gameMode === 'versus');
+      updateUI();
+    } finally {
+      loadingEl.classList.add('hidden');
+      isRebuildingMap = false;
+    }
+  }
+  btnMode.addEventListener('click', () => void toggleGameMode());
   const btnGraphics = topRightEl.querySelector<HTMLButtonElement>('#btn-graphics')!;
   const btnAutoFire = topRightEl.querySelector<HTMLButtonElement>('#btn-autofire')!;
   const btnKillCam = topRightEl.querySelector<HTMLButtonElement>('#btn-killcam')!;
@@ -1475,6 +1671,8 @@ async function bootstrap(): Promise<void> {
       applyGraphicsQuality(graphicsQuality === 'high' ? 'low' : 'high');
     } else if (e.code === 'KeyB' && !e.repeat && !benchRunner.active) {
       benchRunner.start('manual');
+    } else if (e.code === 'KeyM' && !e.repeat) {
+      void toggleGameMode();
     } else if (e.code === 'KeyT' && !e.repeat) {
       toggleAutoFire();
     } else if (e.code === 'KeyK' && !e.repeat) {
@@ -1547,6 +1745,7 @@ async function bootstrap(): Promise<void> {
       world.paused = !world.paused;
     } else if (e.code === 'ShiftLeft' || e.code === 'ShiftRight') {
       world.slowMo = true;
+      shiftHeld = true;
     } else if (e.code === 'Enter' && !e.repeat) {
       if (world.phase === 'setup' && !btnStart.disabled) {
         beginWave();
@@ -1559,6 +1758,7 @@ async function bootstrap(): Promise<void> {
   window.addEventListener('keyup', (e) => {
     if (e.code === 'ShiftLeft' || e.code === 'ShiftRight') {
       world.slowMo = false;
+      shiftHeld = false;
     }
   });
 
@@ -1948,6 +2148,37 @@ async function bootstrap(): Promise<void> {
   };
 
   function updateUI(): void {
+    if (gameMode === 'versus' && versusWorld) {
+      defenceStatsSection.style.display = 'none';
+      setupPanel.style.display = 'none';
+      wavePanel.style.display = 'none';
+      versusPanel.style.display = 'flex';
+      hudTime.className = `time-pill ${versusWorld.phase === 'playing' ? 'live' : 'won'}`;
+      hudTime.textContent =
+        versusWorld.phase === 'playing'
+          ? 'VERSUS'
+          : versusWorld.phase === 'south-won'
+            ? 'SOUTH WIN'
+            : 'NORTH WIN';
+      const sCap = versusWorld.units.getById(versusWorld.south.capitalUnitId);
+      const nCap = versusWorld.units.getById(versusWorld.north.capitalUnitId);
+      vsBudgetPill.textContent = `$${Math.floor(versusWorld.south.budget)}`;
+      vsStatusLine.textContent = `South Cap ${sCap?.hp ?? 0}/${CONFIG.versus.capitalMaxHp} · North Cap ${nCap?.hp ?? 0}/${CONFIG.versus.capitalMaxHp}`;
+      const portEta = Math.max(
+        0,
+        Math.ceil(CONFIG.versus.economy.portCycleSec - versusWorld.south.portTimer),
+      );
+      vsIncomeLine.textContent = `Income +$${versusWorld.south.incomePerSec.toFixed(0)}/s · Port +$${CONFIG.versus.economy.portPayoutAmount} in ${portEta}s`;
+      vsSelectedInfo.textContent = versusBuildTool
+        ? `Placing: ${CONFIG.versus.unitSpecs[versusBuildTool].name}`
+        : versusSelectedIds.size > 0
+          ? `${versusSelectedIds.size} selected — click enemy or map`
+          : 'Select unit → click enemy or map';
+      return;
+    }
+    defenceStatsSection.style.display = 'block';
+    versusPanel.style.display = 'none';
+
     const isSetup = world.phase === 'setup';
     const isWave = world.phase === 'wave';
     const isEnded = world.phase === 'won' || world.phase === 'lost';
@@ -2460,7 +2691,16 @@ async function bootstrap(): Promise<void> {
     }
 
     const simStart = performance.now();
-    if (world.phase === 'wave' && !world.paused) {
+    if (gameMode === 'versus' && versusWorld) {
+      if (versusWorld.phase === 'playing') {
+        versusAccumulator += dtReal;
+        while (versusAccumulator >= fixedDt) {
+          stepVersusWorld(versusWorld, fixedDt);
+          versusAccumulator -= fixedDt;
+          if (versusWorld.phase !== 'playing') break;
+        }
+      }
+    } else if (world.phase === 'wave' && !world.paused) {
       const baseScale = world.slowMo ? CONFIG.sim.slowMoScale : 1;
       const scale = Math.min(baseScale, cameraDirector.getTimeScale());
       accumulator += dtReal * scale;
@@ -2475,13 +2715,24 @@ async function bootstrap(): Promise<void> {
     }
     const simMs = performance.now() - simStart;
 
-    handleNewExplosions();
-
     const camDist = rig.getDistance();
     builtScene.terrainChunks.updateLod(rig.camera.position);
     builtScene.envProps.updateLod(camDist);
     builtScene.riverWater.update(dtReal, world.paused, world.slowMo);
     builtScene.ocean.update(dtReal, world.paused, world.slowMo);
+
+    if (gameMode === 'versus' && versusWorld) {
+      lastAlpha = versusWorld.phase !== 'playing' ? 1 : versusAccumulator / fixedDt;
+      versusView.sync(versusWorld, 'south', lastAlpha, versusSelectedIds, rig.camera);
+      minimap?.update(world, rig, now);
+      updateUI();
+      renderer.render(scene, rig.camera);
+      perfOverlay.record(now, rawFrameMs, simMs, renderer);
+      requestAnimationFrame(frame);
+      return;
+    }
+
+    handleNewExplosions();
 
     if (isRoadModeActive()) {
       unitView.setPreview(false, 'radar', 'search');

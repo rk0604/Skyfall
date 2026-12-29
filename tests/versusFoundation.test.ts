@@ -52,6 +52,7 @@ describe('Milestone 11A — Versus Mode Foundation', () => {
     world.south.budget = 5000;
 
     const southCap = spawnVersusUnit(world, 'south', 'capital', 2000, 3400)!;
+    spawnVersusUnit(world, 'south', 'airport', 1040, 3420);
     const northCap = spawnVersusUnit(world, 'north', 'capital', 2000, 600)!;
 
     // Build friendly units via commands
